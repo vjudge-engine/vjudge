@@ -2,28 +2,55 @@
 # docker-compose.yml - Firecracker-based deployment for VJudge
 # =============================================================================
 #
-# Architecture:
-#   ┌─────────────────────────────────────────────────────────────────┐
-#   │  Containers (Docker)                                        │
-#   │  ┌──────────┐  ┌──────────┐  ┌──────────┐                 │
-#   │  │  server   │  │  redis   │  │  db      │                 │
-#   │  │ Rails API │  │ queue    │  │ Postgres │                 │
-#   │  └──────────┘  └──────────┘  └──────────┘                 │
-#   │                                                             │
-#   │  ┌──────────────────────────────────────────────────────┐  │
-#   │  │  worker (privileged, /dev/kvm access)                │  │
-#   │  │  Rails + Resque workers                              │  │
-#   │  │                                                      │  │
-#   │  │  For each submission:                                │  │
-#   │  │    ┌─────────────────────────────────┐                   │  │
-#   │  │    │  Firecracker MicroVM        │                   │  │
-#   │  │    │  ┌───────────────────────┐  │                   │  │
-#   │  │    │  │ vjudge-agent (init)   │  │                   │  │
-#   │  │    │  │ compile → run → exit  │  │                   │  │
-#   │  │    │  └───────────────────────┘  │                   │  │
-#   │  │    └─────────────────────────────────┘                   │  │
-#   │  └──────────────────────────────────────────────────────┘  │
-#   └─────────────────────────────────────────────────────────────────┘
+# Architecture (Snapshot/Restore):
+#
+#   ┌──────────────────────────────────────────────────────────────────────┐
+#   │  Docker Host (Linux, /dev/kvm)                                      │
+#   │                                                                      │
+#   │  ┌──────────┐  ┌──────────┐  ┌──────────┐                          │
+#   │  │  server   │  │  redis   │  │    db    │                          │
+#   │  │ Rails API │  │  queue   │  │ Postgres │                          │
+#   │  │ :2358     │  │  :6379   │  │  :5432   │                          │
+#   │  └─────┬─────┘  └────┬─────┘  └──────────┘                          │
+#   │        │  enqueue     │                                              │
+#   │        └──────────────┘                                              │
+#   │               │ dequeue                                              │
+#   │  ┌────────────▼─────────────────────────────────────────────────┐   │
+#   │  │  worker (privileged, /dev/kvm)                               │   │
+#   │  │                                                              │   │
+#   │  │  ┌─ WARMUP (once per language group at startup) ──────────┐ │   │
+#   │  │  │  Cold-boot VM → wait agent → PAUSE → snapshot to disk  │ │   │
+#   │  │  │  Groups: gcc | python | node | jvm | all    [~8s each] │ │   │
+#   │  │  └────────────────────────────────────────────────────────┘ │   │
+#   │  │           │ snapshots saved                                  │   │
+#   │  │  ┌────────▼───────────────────────────────────────────────┐ │   │
+#   │  │  │  /tmp/firecracker-snapshots/ (tmpfs 32GB)              │ │   │
+#   │  │  │  ├── gcc/    {state.snap, memory.snap, rootfs.ext4}    │ │   │
+#   │  │  │  ├── python/ {state.snap, memory.snap, rootfs.ext4}    │ │   │
+#   │  │  │  ├── node/   {state.snap, memory.snap, rootfs.ext4}    │ │   │
+#   │  │  │  ├── jvm/    {state.snap, memory.snap, rootfs.ext4}    │ │   │
+#   │  │  │  └── all/    {state.snap, memory.snap, rootfs.ext4}    │ │   │
+#   │  │  └────────────────────────────────────────────────────────┘ │   │
+#   │  │           │ restore per submission                           │   │
+#   │  │  ┌────────▼───────────────────────────────────────────────┐ │   │
+#   │  │  │  PER SUBMISSION (fast path ~150ms)                     │ │   │
+#   │  │  │                                                        │ │   │
+#   │  │  │  1. Acquire GROUP_MUTEX[lang_group]                    │ │   │
+#   │  │  │  2. Restore VM from snapshot                           │ │   │
+#   │  │  │  3. Vsock connect (CID=3, port 5000)                  │ │   │
+#   │  │  │         Host ◄──── vsock ────► Guest Agent             │ │   │
+#   │  │  │  4. reset  → clear /sandbox                           │ │   │
+#   │  │  │  5. stage  → write source code + stdin                │ │   │
+#   │  │  │  6. compile → gcc/javac/etc (with RLIMIT_CPU)         │ │   │
+#   │  │  │  7. run     → execute with resource limits             │ │   │
+#   │  │  │  8. collect ← stdout, stderr, time, memory             │ │   │
+#   │  │  │  9. shutdown → agent exits, VM dies, cleanup           │ │   │
+#   │  │  │                                                        │ │   │
+#   │  │  │  /tmp/firecracker-vms/ (tmpfs 8GB, ephemeral)         │ │   │
+#   │  │  │  └── vm-<uuid>/ {fc.sock, fc.log, vsock.sock}         │ │   │
+#   │  │  └────────────────────────────────────────────────────────┘ │   │
+#   │  └──────────────────────────────────────────────────────────────┘   │
+#   └──────────────────────────────────────────────────────────────────────┘
 #
 # Usage:
 #   docker compose up -d
@@ -75,8 +102,8 @@ services:
       - FIRECRACKER_WORKDIR=/tmp/firecracker-vms
       - FIRECRACKER_SNAPSHOT_DIR=/tmp/firecracker-snapshots
     tmpfs:
-      - /tmp/firecracker-vms:exec,size=8G,mode=1777
-      - /tmp/firecracker-snapshots:exec,size=32G,mode=1777
+      - /tmp/firecracker-vms:exec,size=2G,mode=1777
+      - /tmp/firecracker-snapshots:exec,size=4G,mode=1777
     <<: *default-logging
     restart: always
     depends_on:
