@@ -1,0 +1,14 @@
+log/*
+tmp/*
+!/log/.keep
+!/tmp/.keep
+.bundle/
+.byebug_history
+coverage/
+srv/
+.codemie/
+environment
+
+# Firecracker images (large binary files — build locally)
+firecracker/images/*.ext4
+firecracker/images/*.bin

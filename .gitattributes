@@ -1,0 +1,11 @@
+# Force LF line endings for all shell scripts and config files.
+# Prevents Windows CRLF from breaking bash inside Docker containers.
+*.sh        text eol=lf
+*.conf      text eol=lf
+scripts/*   text eol=lf
+cron/*      text eol=lf
+bin/*       text eol=lf
+Gemfile     text eol=lf
+Gemfile.lock text eol=lf
+Rakefile    text eol=lf
+config.ru   text eol=lf

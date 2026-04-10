@@ -1,0 +1,41 @@
+{
+  "airun.settings": {
+    "workspaceId": "a9424910-62f1-4eae-8938-71163572422f"
+  },
+  "claudeCode.environmentVariables": [
+    {
+      "name": "CLAUDE_PLUGIN_DIR",
+      "value": "C:\\Users\\AnimeshKumar1\\.codemie\\claude-plugin"
+    },
+    {
+      "name": "ANTHROPIC_LOG",
+      "value": "debug"
+    },
+    {
+      "name": "ANTHROPIC_BASE_URL",
+      "value": "http://localhost:55503"
+    },
+    {
+      "name": "ANTHROPIC_AUTH_TOKEN",
+      "value": "dummy"
+    },
+    {
+      "name": "NO_PROXY",
+      "value": "localhost,127.0.0.1"
+    }
+  ],
+  "claudeCode.disableLoginPrompt": true,
+  "http.proxySupport": "off",
+  "rest-client.proxy": "",
+  "rest-client.environmentVariables": {
+    "$shared": {
+      "apiVersion": "v1"
+    },
+    "local": {
+      "baseUrl": "http://127.0.0.1:2358"
+    },
+    "staging": {
+      "baseUrl": "http://127.0.0.1:2358"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# JVM rootfs — Java, Kotlin, Scala, Clojure execution.
+FROM judge0/compilers:1.4.0 AS compilers
+
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    coreutils \
+    ca-certificates \
+    curl \
+    unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python 2.7 is required by the guest agent (vjudge-agent.py)
+COPY --from=compilers /usr/local/python-2.7.17 /usr/local/python-2.7.17
+
+# Copy JVM toolchains from the judge0 compilers image
+
+COPY --from=compilers /usr/local/openjdk13 /usr/local/openjdk13
+
+RUN mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta

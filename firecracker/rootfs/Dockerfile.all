@@ -1,0 +1,45 @@
+# All-group rootfs — runtimes for languages NOT in gcc/python/jvm/node groups.
+# Covers: Bash, COBOL, Common Lisp, Elixir, Erlang,
+#         Fortran, Lua, OCaml, Pascal, Perl, PHP, Prolog,
+#         Ruby, SQL
+#
+# Excluded (too large / tar issues):
+#   Haskell/GHC (2GB), Swift (1.2GB), Mono/C# (619MB), F#/dotnet (320MB)
+#   Rust (400MB), Go (350MB), D (200MB), R (250MB)
+#   These are archived or cold-boot on demand.
+#
+# Build: ./build-rootfs.sh all 2048
+FROM judge0/compilers:1.4.0 AS compilers
+
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash coreutils ca-certificates curl unzip \
+    libc6-dev binutils libgmp10 libffi8 \
+    sqlite3 perl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python 2.7 — required by the guest agent (vjudge-agent.py)
+COPY --from=compilers /usr/local/python-2.7.17 /usr/local/python-2.7.17
+
+# Scripting
+COPY --from=compilers /usr/local/bash-5.0     /usr/local/bash-5.0
+COPY --from=compilers /usr/local/ruby-2.7.0   /usr/local/ruby-2.7.0
+COPY --from=compilers /usr/local/php-7.4.1    /usr/local/php-7.4.1
+COPY --from=compilers /usr/local/lua-5.3.5    /usr/local/lua-5.3.5
+
+# Compiled
+COPY --from=compilers /usr/local/fbc-1.07.1   /usr/local/fbc-1.07.1
+COPY --from=compilers /usr/local/fpc-3.0.4    /usr/local/fpc-3.0.4
+COPY --from=compilers /usr/local/ocaml-4.09.0 /usr/local/ocaml-4.09.0
+
+# Functional / other
+COPY --from=compilers /usr/local/elixir-1.9.4  /usr/local/elixir-1.9.4
+COPY --from=compilers /usr/local/erlang-22.2   /usr/local/erlang-22.2
+COPY --from=compilers /usr/local/sbcl-2.0.0    /usr/local/sbcl-2.0.0
+COPY --from=compilers /usr/local/gprolog-1.4.5 /usr/local/gprolog-1.4.5
+COPY --from=compilers /usr/local/gnucobol-2.2  /usr/local/gnucobol-2.2
+
+RUN mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta

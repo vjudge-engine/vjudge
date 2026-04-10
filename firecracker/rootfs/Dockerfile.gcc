@@ -1,0 +1,38 @@
+# GCC rootfs — C/C++ compilation and execution.
+# Supports languages: C (GCC 7/8/9/10/11/12), C++ (GCC 7/8/9/10/11/12), Assembly (NASM)
+FROM judge0/compilers:1.4.0 AS compilers
+
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    coreutils \
+    ca-certificates \
+    curl \
+    unzip \
+    libc6-dev \
+    binutils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python 2.7 is required by the guest agent (vjudge-agent.py)
+COPY --from=compilers /usr/local/python-2.7.17 /usr/local/python-2.7.17
+
+# Copy GCC toolchains from the judge0 compilers image
+COPY --from=compilers /usr/local/gcc-7.4.0  /usr/local/gcc-7.4.0
+COPY --from=compilers /usr/local/gcc-8.3.0  /usr/local/gcc-8.3.0
+COPY --from=compilers /usr/local/gcc-9.2.0  /usr/local/gcc-9.2.0
+COPY --from=compilers /usr/local/nasm-2.14.02 /usr/local/nasm-2.14.02
+
+# Copy binutils (as, ld) into GCC bin + libexec dirs so collect2 can find them.
+# collect2 searches COMPILER_PATH (libexec/gcc/<target>/<ver>/) not bin/.
+RUN for gcc_dir in /usr/local/gcc-*/; do \
+      cp /usr/bin/x86_64-linux-gnu-as "$gcc_dir/bin/as"; \
+      cp /usr/bin/x86_64-linux-gnu-ld.bfd "$gcc_dir/bin/ld"; \
+      for libexec_dir in "$gcc_dir"/libexec/gcc/*/*/; do \
+        [ -d "$libexec_dir" ] && cp /usr/bin/x86_64-linux-gnu-ld.bfd "$libexec_dir/ld"; \
+      done; \
+    done
+
+RUN mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta

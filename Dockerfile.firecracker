@@ -1,0 +1,56 @@
+# =============================================================================
+# Dockerfile.firecracker â€” Worker image for Firecracker-based execution.      
+#
+# This replaces `isolate` with Firecracker. The worker container still runs     
+# Resque workers, but instead of calling `isolate --init/--run`, it launches    
+# Firecracker MicroVMs and communicates with them via vsock.
+# ============================================================================= 
+FROM akanoob/vjudge:latest AS base
+
+USER root
+
+# curl is needed to download firecracker and kernel
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+
+# Install Firecracker v1.12.0 — pinned to match vmlinux-5.10.233-no-acpi kernel.
+# Do NOT upgrade without also updating the kernel image.
+# Tarball layout: firecracker-v1.12.0-x86_64.tgz → release-v1.12.0-x86_64/firecracker-v1.12.0-x86_64
+RUN ARCH=$(uname -m) && \
+    FC_VERSION=v1.12.0 && \
+    curl -fsSL https://github.com/firecracker-microvm/firecracker/releases/download/${FC_VERSION}/firecracker-${FC_VERSION}-${ARCH}.tgz \
+      | tar -xz -C /tmp && \
+    mv /tmp/release-${FC_VERSION}-${ARCH}/firecracker-${FC_VERSION}-${ARCH} /usr/local/bin/firecracker && \
+    chmod +x /usr/local/bin/firecracker && \
+    rm -rf /tmp/release-*
+
+# Download kernel
+# NOTE: Firecracker >= v1.7 uses virtio 1.0 (modern) MMIO devices.
+# The quickstart kernels are built for virtio legacy and will fail with
+# "probe of virtio0 failed with error -22". Use CI kernels instead.
+# The v1.12 kernel has: modern virtio, MMIO CMDLINE_DEVICES, vsock built-in.    
+RUN mkdir -p /opt/firecracker/kernels /opt/firecracker/rootfs && \
+    curl -fsSL -o /opt/firecracker/kernels/vmlinux.bin \
+      https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.12/x86_64/vmlinux-5.10.233-no-acpi
+
+# Create working directory for VM instances
+# Note: base image (akanoob/vjudge:latest) ships with 'judge0' user (UID 1000)
+RUN mkdir -p /tmp/firecracker-vms && chown judge0: /tmp/firecracker-vms
+
+# Fix /dev/kvm permissions at runtime.
+# The KVM device group ID varies across hosts, so we chmod at startup.
+COPY docker-entrypoint-firecracker.sh /api/docker-entrypoint-firecracker.sh
+RUN sed -i 's/\r$//' /api/docker-entrypoint-firecracker.sh && \
+    chmod +x /api/docker-entrypoint-firecracker.sh
+
+# Guest agent — baked into rootfs images by build-rootfs.sh, but also kept
+# here so docker-compose can volume-mount it for live edits during dev.
+COPY firecracker/guest-agent/vjudge-agent.py    /usr/local/bin/vjudge-agent.py
+
+USER judge0
+
+ENV SANDBOX_BACKEND=firecracker
+ENV FIRECRACKER_KERNEL_PATH=/opt/firecracker/kernels/vmlinux.bin
+ENV FIRECRACKER_ROOTFS_DIR=/opt/firecracker/rootfs
+
+ENTRYPOINT ["/api/docker-entrypoint-firecracker.sh"]
+CMD ["/api/scripts/workers"]

@@ -1,0 +1,105 @@
+# =============================================================================
+# docker-compose.yml - Firecracker-based deployment for VJudge
+# =============================================================================
+#
+# Architecture:
+#   ┌─────────────────────────────────────────────────────────────────┐
+#   │  Containers (Docker)                                        │
+#   │  ┌──────────┐  ┌──────────┐  ┌──────────┐                 │
+#   │  │  server   │  │  redis   │  │  db      │                 │
+#   │  │ Rails API │  │ queue    │  │ Postgres │                 │
+#   │  └──────────┘  └──────────┘  └──────────┘                 │
+#   │                                                             │
+#   │  ┌──────────────────────────────────────────────────────┐  │
+#   │  │  worker (privileged, /dev/kvm access)                │  │
+#   │  │  Rails + Resque workers                              │  │
+#   │  │                                                      │  │
+#   │  │  For each submission:                                │  │
+#   │  │    ┌─────────────────────────────────┐                   │  │
+#   │  │    │  Firecracker MicroVM        │                   │  │
+#   │  │    │  ┌───────────────────────┐  │                   │  │
+#   │  │    │  │ vjudge-agent (init)   │  │                   │  │
+#   │  │    │  │ compile → run → exit  │  │                   │  │
+#   │  │    │  └───────────────────────┘  │                   │  │
+#   │  │    └─────────────────────────────────┘                   │  │
+#   │  └──────────────────────────────────────────────────────┘  │
+#   └─────────────────────────────────────────────────────────────────┘
+#
+# Usage:
+#   docker compose up -d
+# =============================================================================
+
+x-logging:
+  &default-logging
+  logging:
+    driver: json-file
+    options:
+      max-size: 100M
+
+services:
+  server:
+    image: akanoob/vjudge:latest
+    build:
+      context: .
+      target: production
+    volumes:
+      - ./vjudge.conf:/vjudge.conf:ro
+      - ./vjudge.conf:/judge0.conf:ro
+    ports:
+      - "2358:2358"
+    environment:
+      - SANDBOX_BACKEND=firecracker
+    <<: *default-logging
+    restart: always
+    depends_on:
+      - db
+      - redis
+
+  worker:
+    image: akanoob/vjudge:firecracker
+    build:
+      context: .
+      dockerfile: Dockerfile.firecracker
+    command: ["./scripts/workers"]
+    volumes:
+      - ./vjudge.conf:/vjudge.conf:ro
+      - ./vjudge.conf:/judge0.conf:ro
+      - ./firecracker/images:/opt/firecracker/rootfs:ro
+    privileged: true
+    devices:
+      - /dev/kvm:/dev/kvm
+    environment:
+      - SANDBOX_BACKEND=firecracker
+      - FIRECRACKER_KERNEL_PATH=/opt/firecracker/kernels/vmlinux.bin
+      - FIRECRACKER_ROOTFS_DIR=/opt/firecracker/rootfs
+      - FIRECRACKER_WORKDIR=/tmp/firecracker-vms
+      - FIRECRACKER_SNAPSHOT_DIR=/tmp/firecracker-snapshots
+    tmpfs:
+      - /tmp/firecracker-vms:exec,size=8G,mode=1777
+      - /tmp/firecracker-snapshots:exec,size=32G,mode=1777
+    <<: *default-logging
+    restart: always
+    depends_on:
+      - db
+      - redis
+
+  db:
+    image: postgres:16.2
+    env_file: vjudge.conf
+    volumes:
+      - data:/var/lib/postgresql/data/
+    <<: *default-logging
+    restart: always
+
+  redis:
+    image: redis:7.2.4
+    command: [
+      "bash", "-c",
+      'docker-entrypoint.sh --appendonly no --requirepass "$$REDIS_PASSWORD"'
+    ]
+    env_file: vjudge.conf
+    <<: *default-logging
+    restart: always
+
+volumes:
+  data:
