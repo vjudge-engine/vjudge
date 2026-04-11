@@ -1,136 +1,284 @@
 # Execution Flow: API to Firecracker MicroVM
 
-This document outlines the step-by-step lifecycle of a code submission, from the initial API request to its secure execution inside a Firecracker MicroVM and the subsequent cleanup.
+This document outlines the step-by-step lifecycle of a code submission, from the initial API request to its secure execution inside a Firecracker MicroVM using the **snapshot/restore** architecture.
 
 ## System Architecture Diagram
 
 ```mermaid
 sequenceDiagram
     participant Client
-    participant API as Judge0 Server (Rails)
+    participant API as VJudge Server (Rails)
     participant DB as Postgres
     participant Redis as Redis Queue
-    participant Worker as Judge0 Worker (Resque)
+    participant Worker as VJudge Worker (Resque)
     participant Runner as Firecracker Runner (Ruby)
     participant FC as Firecracker Process
     participant VM as MicroVM (Guest OS)
     participant Agent as Python Guest Agent
 
-    Client->>API: POST /submissions (source_code, language_id)
+    Note over Worker,Agent: ONE TIME — Warmup (per language group at startup)
+    rect rgb(255, 245, 200)
+        Worker->>Runner: create_snapshot("gcc")
+        Runner->>FC: Spawn firecracker (cold boot)
+        FC->>VM: Boot kernel + mount rootfs
+        VM->>Agent: /init → vjudge-agent.py (PID 1)
+        Runner->>Agent: ping (via vsock CID=3:5000)
+        Agent-->>Runner: {"status": "ok"}
+        Runner->>FC: PATCH /vm {state: "Paused"}
+        Runner->>FC: PUT /snapshot/create {state.snap, memory.snap}
+        Runner->>FC: KILL → cleanup workdir
+        Note right of Runner: Saved: snap_dir/{state.snap, memory.snap, rootfs.ext4}
+    end
+
+    Note over Client,Agent: PER SUBMISSION — Fast Path (~150ms restore)
+    Client->>API: POST /submissions {source_code, language_id}
     API->>DB: Create Submission (status: In Queue)
     API->>Redis: Enqueue SandboxJob(submission_id)
     API-->>Client: Return Submission Token
-    
+
     Redis-->>Worker: Pop SandboxJob
-    Worker->>DB: Update status to "Processing"
+    Worker->>DB: Update status → "Processing"
     Worker->>Runner: Initialize SandboxRunner::Firecracker
-    
+
     rect rgb(200, 220, 240)
-        Note right of Runner: MicroVM Provisioning
-        Runner->>Runner: Create isolated /tmp/workdir
-        Runner->>FC: Spawn `firecracker --api-sock /tmp/fc.sock`
-        Runner->>FC: PUT /boot-source (vmlinux-5.10 kernel)
-        Runner->>FC: PUT /drives (rootfs.ext4)
-        Runner->>FC: PUT /vsock (CID 3)
-        Runner->>FC: PUT /actions (InstanceStart)
+        Note right of Runner: Snapshot Restore
+        Runner->>Runner: Acquire GROUP_MUTEX[lang_group]
+        Runner->>Runner: Resolve rootfs group (gcc/python/node/jvm/all)
+        Runner->>FC: Spawn firecracker --api-sock vm_workdir/fc.sock
+        Runner->>FC: PUT /snapshot/load {state.snap, memory.snap, resume_vm: true}
+        FC->>VM: Restore frozen VM state (~150ms)
+        VM->>Agent: Agent resumes at vsock accept() loop
+        Runner->>Agent: ping (verify agent alive)
+        Agent-->>Runner: {"status": "ok"}
     end
-    
-    FC->>VM: Boot Linux Kernel & Mount Rootfs
-    VM->>Agent: /sbin/init executes vjudge-agent.py
-    Note right of Agent: Agent binds to AF_VSOCK port 5000
-    
+
     rect rgb(220, 240, 220)
         Note left of Runner: Secure Execution via Vsock
-        Runner->>Agent: CONNECT AF_VSOCK CID 3, Port 5000
-        Runner->>Agent: {"action": "ping"}
-        Agent-->>Runner: {"status": "ok"}
-        
-        Runner->>Agent: {"action": "stage", "payload": {source, compiler_opts...}}
-        Agent->>VM: Write files to /workspace
-        Agent-->>Runner: {"status": "ok"}
-        
-        Runner->>Agent: {"action": "compile"}
-        Agent->>VM: Run compiler (e.g., gcc)
+        Runner->>Agent: {"action": "reset"}
+        Agent->>VM: rm -rf /sandbox && mkdir /sandbox
+
+        Runner->>Agent: {"action": "stage", files: {source, stdin...}}
+        Agent->>VM: Write files to /sandbox
+
+        Runner->>Agent: {"action": "compile", command: "gcc ..."}
+        Agent->>VM: fork/exec compiler with RLIMIT_CPU
         Agent-->>Runner: {"status": "success"}
-        
-        Runner->>Agent: {"action": "run", "payload": {limits...}}
-        Agent->>VM: fork/exec target binary with RLIMITs
-        Agent-->>Runner: {"stdout": "...", "stderr": "...", "metadata": {"exitcode": 0}}
+
+        Runner->>Agent: {"action": "run", limits: {cpu, wall, memory...}}
+        Agent->>VM: fork/exec binary with RLIMITs + wall timeout thread
+        Agent-->>Runner: {stdout, stderr, metadata: {status, time, exitcode}}
     end
-    
+
     rect rgb(240, 200, 200)
-        Note right of Runner: Teardown & Cleanup
+        Note right of Runner: Teardown
         Runner->>Agent: {"action": "shutdown"}
-        Agent->>VM: exit(0)
-        VM-->>FC: Halt system
+        Agent->>VM: sys.exit(0) → kernel panic → VM halts
         FC-->>Runner: Process exits
-        Runner->>Runner: rm -rf /tmp/workdir
+        Runner->>Runner: rm -rf vm_workdir
+        Runner->>Runner: Release GROUP_MUTEX[lang_group]
     end
-    
+
     Runner-->>Worker: Return Execution Result
-    Worker->>DB: Update Submission (status: Accepted, time, memory)
+    Worker->>DB: Update Submission (status, time, memory, stdout, stderr)
+    Worker->>Client: Fire callback/webhook (if configured)
 ```
+
+## Snapshot/Restore Architecture
+
+### Overview
+
+Instead of cold-booting a fresh MicroVM for every submission (~8 seconds), VJudge **pre-warms snapshots** at worker startup and **restores** them per submission (~150ms). This is 50x faster.
+
+```
+┌─ WARMUP (once per language group) ─────────────────────────────────────┐
+│                                                                         │
+│  Cold-boot VM → wait for agent → PAUSE VM → snapshot to disk → stop   │
+│  Groups: gcc | python | node | jvm | all              (~8s each)       │
+│                                                                         │
+│  Saved to /tmp/firecracker-snapshots/{group}/                          │
+│  ├── state.snap      (VM state: CPU registers, device state)            │
+│  ├── memory.snap     (VM RAM dump)                                      │
+│  └── rootfs.ext4     (filesystem image, path baked into state.snap)     │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+
+┌─ PER SUBMISSION (fast path) ───────────────────────────────────────────┐
+│                                                                         │
+│  1. Acquire GROUP_MUTEX[lang_group]                                    │
+│  2. Spawn firecracker process                                          │
+│  3. PUT /snapshot/load → restore frozen VM (~150ms)                    │
+│  4. Vsock connect → reset → stage → compile → run → collect           │
+│  5. Shutdown VM → cleanup workdir                                      │
+│  6. Release GROUP_MUTEX                                                │
+│                                                                         │
+│  Ephemeral workdir: /tmp/firecracker-vms/vm-{id}-{hex}/               │
+│  ├── firecracker.sock   (Firecracker API socket)                       │
+│  ├── fc.log             (Firecracker stdout)                           │
+│  └── fc.err             (Firecracker stderr)                           │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### Why GROUP_MUTEX?
+
+Firecracker bakes the `vsock.sock` UDS path into `state.snap` at snapshot creation time. After `/snapshot/load`, the restored VM binds to `snap_dir/vsock.sock` — this path **cannot be remapped**. Only one restored VM per language group can be alive at a time, so restores are serialized with a per-group mutex. Since restore + execution completes in milliseconds to seconds, queuing is negligible.
+
+### Cold-Boot Fallback
+
+If a snapshot doesn't exist (e.g., pre-warm hasn't run yet), the runner falls back to the original cold-boot path automatically:
+
+1. Copy rootfs image to ephemeral workdir
+2. Configure Firecracker via Machine API (kernel, drive, vsock, machine-config)
+3. Boot the VM from scratch (~50–100ms kernel boot + agent startup)
+
+No configuration change is needed — the fallback is transparent.
 
 ## Step-by-Step Execution Logic
 
 ### 1. Request Ingestion (Rails API)
-1. A user sends a `POST /submissions` request containing `source_code` and `language_id`.
-2. The Puma web server (Rails API) validates the input.
-3. The submission is saved to the PostgreSQL database with the status `In Queue`.
-4. A Resque job (`SandboxJob`) is pushed to the Redis queue, containing the submission ID.
-5. Provide the submission token to the client.
+
+1. Client sends `POST /submissions` with `source_code` and `language_id`.
+2. Puma web server validates the input.
+3. Submission saved to PostgreSQL with status `In Queue`.
+4. `SandboxJob` pushed to Redis queue with the submission ID.
+5. Submission token returned to the client.
 
 ### 2. Job Scheduling (Resque Worker)
-1. The **Worker Container** runs a Resque polling process that continuously checks Redis for new jobs.
-2. It dequeues the `SandboxJob` and marks the submission status as `Processing` in the database.
-3. The job initializes a `SandboxRunner::Firecracker` instance, responsible for managing the isolated execution.
 
-### 3. MicroVM Provisioning (Firecracker Runner)
-1. **Workspace Setup:** A unique, temporary workspace (e.g., `/tmp/judge0-fc-<UUID>`) is created for this specific execution to store Unix sockets and config files.
-2. **Process Spawn:** The Ruby runner spawns a new `firecracker` background process bound to a unique API socket in the workspace (`/tmp/fc.sock`).
-3. **Language Environment Selection:** 
-   - The proper execution environment is defined in the codebase inside `app/services/sandbox_runner/firecracker.rb` via the `LANGUAGE_ROOTFS_MAP` constant.
-   - Based on the submission's `language_id` (e.g., 71 for Python 3), the system selects an optimized filesystem (e.g., `rootfs-python.ext4`). If no mapping exists for the ID, it falls back to the generic `rootfs-all.ext4`.
-4. **Configuration (Machine API):** 
-   - Uses `curl` against the Firecracker API socket to configure the VM.
-   - Attaches the `/opt/firecracker/kernels/vmlinux-5.10.bin` (modern kernel with vsock/virtio support).
-   - Mounts the dynamically selected read-only `rootfs` from the step above as the root drive to prevent modifying the base image.
-   - Configures the `vsock` device (Virtio Socket) allowing host-to-guest communication securely without network tap interfaces.
-5. **Boot:** The runner calls the `InstanceStart` action to boot the MicroVM immediately.
+1. Worker container polls Redis for new jobs.
+2. Dequeues `SandboxJob`, marks submission as `Processing`.
+3. Initializes `SandboxRunner::Firecracker`.
 
-### 4. Agent Initialization (Guest OS)
-1. The Firecracker kernel boots in `~50-100ms`, immediately launching the `init` script defined in the rootfs.
-2. The init script launches `vjudge-agent.py` (our Python 2.7 secure daemon).
-3. The agent binds directly to `AF_VSOCK` at port `5000` via raw `ctypes` (bypassing stdlib limitations) and waits for instructions.
+### 3. Language Group Resolution
 
-### 5. Secure Execution Protocol
-The worker host communicates synchronously over the vsock:
-1. **Handshake (`ping`):** The host explicitly waits for the Firecracker `OK <port>` handshake, then sends a `ping` JSON payload payload.
-2. **File Staging (`stage`):** Host sends the source code and configuration. The guest agent decodes the JSON and writes the required files to the in-memory `/workspace` directory.
-3. **Compilation (`compile`):** The guest agent invokes the compiler (e.g., GCC, Python syntax check). If it fails, execution halts early.
-4. **Execution (`run`):** The guest agent executes the compiled binary or script. 
-   - **Resource Limits:** Before executing the untrusted code, the agent applies strict kernel `RLIMITs` (CPU time, MEMORY limit, NPROC, FILES) via Python's `resource` and `preexec_fn`.
-   - **TLE Mitigation:** Modifies signal handlers explicitly (e.g., `signal.signal(signal.SIGXCPU, signal.SIG_DFL)`) so forced kill events trace accurately.
-5. **Output Delivery:** The guest agent reads `stdout`, `stderr`, and runtime metrics (exit code, time spent), packages them into JSON, and writes it back over the vsock connection.
+The runner maps `language_id` to a rootfs group via `LANGUAGE_ROOTFS_MAP`:
+
+| Group | Language IDs | Rootfs Image |
+|-------|-------------|--------------|
+| `gcc` | 45, 48–50, 52–54 | `rootfs-gcc.ext4` (~1GB) |
+| `python` | 70, 71 | `rootfs-python.ext4` (~768MB) |
+| `node` | 63, 74 | `rootfs-node.ext4` (~768MB) |
+| `jvm` | 62 | `rootfs-jvm.ext4` (~1.5GB) |
+| `all` | everything else | `rootfs-all.ext4` (~4GB) |
+
+### 4. VM Provisioning (Snapshot Restore)
+
+If a snapshot exists for the resolved group:
+
+1. **Acquire mutex** — `GROUP_MUTEXES[group].mon_enter`
+2. **Remove stale vsock socket** — `FileUtils.rm_f(snap_dir/vsock.sock)`
+3. **Spawn Firecracker** — `firecracker --api-sock vm_workdir/firecracker.sock`
+4. **Wait for API socket** — poll until `firecracker.sock` appears (5s timeout)
+5. **Load snapshot** — `PUT /snapshot/load` with `state.snap`, `memory.snap`, `resume_vm: true`
+6. **Agent reconnect** — the restored agent resumes at its `accept()` loop; host sends `ping` to verify (10s timeout)
+
+### 5. Secure Execution Protocol (Vsock)
+
+Host and guest communicate over `AF_VSOCK` (CID=3, port 5000) using length-prefixed JSON:
+
+```
+Host                                    Guest Agent
+  │─── "<length>\n<json>" ───────────────▶│
+  │◀── "<length>\n<json>" ────────────────│
+```
+
+**Actions in order:**
+
+1. **`reset`** — Clear `/sandbox` directory (critical for restored VMs that carry state from snapshot creation)
+2. **`stage`** — Write source code, stdin, and additional files (base64-encoded) to `/sandbox`
+3. **`compile`** (if needed) — Run compiler command with `RLIMIT_CPU` (soft = limit+1s, hard = limit+2s). On failure, submission gets status `Compilation Error` and execution stops.
+4. **`run`** — Execute the binary/script with resource limits:
+   - `RLIMIT_CPU` — CPU time (soft fires SIGXCPU, hard fires SIGKILL)
+   - `RLIMIT_FSIZE` — Max output file size (fires SIGXFSZ)
+   - Wall timeout via Python `threading.Thread.join(wall_limit)` → `proc.kill()` if exceeded
+   - `SIG_DFL` restored for `SIGXCPU` so the process dies with a traceable signal
+
+**Status determination by the agent:**
+
+| Exit condition | Agent status |
+|---------------|-------------|
+| `returncode == 0` | `OK` |
+| `SIGXCPU` (signal 24) | `TO` (Time Limit Exceeded) |
+| `SIGKILL` near CPU limit | `TO` |
+| `SIGXFSZ` (signal 25) | `OL` (Output Limit) |
+| `SIGSEGV` (signal 11) | `SG` (Signal) |
+| Other signal | `SG` |
+| `returncode > 0` | `RE` (Runtime Error) |
+| Wall timeout | `TO` |
+
+**Host-side reclassification** (in `read_metadata`): If guest returns `RE` but elapsed time ≥ 90% of `cpu_time_limit`, reclassify to `TO`. This handles the case where the shell exits non-zero from RLIMIT_CPU rather than the child receiving SIGXCPU directly.
 
 ### 6. Sandbox Teardown
-1. The ruby host receives the final execution metrics and sends a `{"action": "shutdown"}` command.
-2. The Python agent gracefully halts (`exit(0)`), causing the kernel to panic gracefully and triggering Firecracker to shut down the VM process entirely.
-3. The Ruby runner cleans up all dangling named sockets and the temporary `/tmp/judge0-fc-<UUID>` workspace directory.
 
-### 7. Resolution & Storage
-1. The worker parses the guest output and maps the exit status (Accept, TLE, NZEC, Memory Limit Exceeded).
-2. The final metrics are committed back to Postgres.
-3. Callbacks or Webhooks are fired back to external listeners.
+1. Host sends `{"action": "shutdown"}`.
+2. Agent calls `sys.exit(0)` → kernel panic → Firecracker VM process exits.
+3. Host sends `SIGTERM` to Firecracker PID, `Process.wait`.
+4. `rm -rf vm_workdir` (ephemeral sockets and logs).
+5. **Release `GROUP_MUTEX`** via `@group_mutex.mon_exit` (in `ensure` block — always runs, even on error).
 
----
+### 7. Result Storage
 
-## ⚡ Performance & Security Improvements: Firecracker vs. Containers
+1. Worker parses guest output and maps to final status (Accepted, Wrong Answer, TLE, Runtime Error, etc.).
+2. Metrics committed to PostgreSQL: `status`, `time`, `wall_time`, `memory`, `stdout`, `stderr`, `exit_code`, `exit_signal`.
+3. Callbacks/webhooks fired if `callback_url` was provided.
 
-By transitioning from the traditional container-based `isolate` execution to Firecracker MicroVMs, the architecture gains substantial performance and security boosts:
+## Storage Layout
 
-1. **Near-Instant Boot Times:** Unlike traditional VMs that take seconds to initialize, Firecracker strips out legacy hardware emulation. This allows the microVM (and the Linux kernel) to cold-boot in **~50 to 100 milliseconds**, yielding startup times practically indistinguishable from Docker containers.
-2. **True Hardware Isolation:** Containers share the host's Linux kernel. A zero-day kernel exploit in a container compromises the entire worker node. Firecracker maps directly to KVM, provisioning strict hardware barriers for each submission. Untrusted code executes in a truly hostile-proof environment.
-3. **Extremely Low Memory Footprint:** Firecracker adds merely ~5MB of memory overhead per execution environment. Thousands of microVMs can be spun up on a single bare-metal host simultaneously, maintaining extreme multi-tenant density previously only possible with containers.
-4. **Optimized I/O via Vsock:** Traditional container networking involves heavy virtual ethernet (veth) pairs and bridge routing. Firecracker entirely bypasses the network stack. Host-to-guest communication flows through Virtio Sockets (`AF_VSOCK`), acting essentially like localized named pipes, cutting network latency to near zero.
-5. **Surgical Storage Footprints:** Instead of hauling a monolithic 4GB+ Docker container holding every installed programming language, we dynamically attach granular, language-specific `.ext4` block devices (e.g., pulling a minimal 700MB Python environment). This radically speeds up local cache loads and disk mounting operations.
+```
+/tmp/firecracker-snapshots/ (tmpfs 32GB — persistent across submissions)
+├── gcc/
+│   ├── state.snap        VM state (CPU, registers, devices)
+│   ├── memory.snap       VM RAM dump
+│   ├── rootfs.ext4       Filesystem (path baked into state.snap)
+│   └── vsock.sock        Bound by Firecracker on restore (ephemeral)
+├── python/
+├── node/
+├── jvm/
+└── all/
+
+/tmp/firecracker-vms/ (tmpfs 8GB — ephemeral per submission)
+└── vm-{submission_id}-{hex}/
+    ├── firecracker.sock  Firecracker API socket
+    ├── fc.log            Firecracker stdout
+    └── fc.err            Firecracker stderr
+
+/opt/firecracker/rootfs/ (mounted read-only from host)
+├── rootfs-base.ext4
+├── rootfs-gcc.ext4
+├── rootfs-python.ext4
+├── rootfs-node.ext4
+├── rootfs-jvm.ext4
+└── rootfs-all.ext4
+
+/opt/firecracker/kernels/
+└── vmlinux.bin           Linux 5.10.233 (vsock/virtio support, downloaded by Dockerfile.firecracker)
+```
+
+## Snapshot Path Invariant
+
+**Critical:** Firecracker bakes absolute filesystem paths into `state.snap`. The rootfs path (`snap_dir/rootfs.ext4`) and vsock socket path (`snap_dir/vsock.sock`) recorded at snapshot creation time **must exist at exactly the same paths** during restore. Moving these files will cause restore to fail.
+
+This is why:
+- `rootfs.ext4` is copied into `snap_dir/` (not `vm_workdir/`) during snapshot creation
+- `vsock.sock` lives in `snap_dir/` (not `vm_workdir/`)
+- `GROUP_MUTEX` serializes access since multiple VMs can't bind the same `vsock.sock`
+
+## Performance: Snapshot Restore vs Cold Boot
+
+| Metric | Cold Boot | Snapshot Restore |
+|--------|----------|-----------------|
+| VM ready | ~8 seconds | ~150ms |
+| Kernel boot | ~50–100ms | Skipped (restored) |
+| Agent startup | ~500ms (Python) | Skipped (resumed at accept) |
+| Total overhead | ~8s + execution | ~150ms + execution |
+
+## Security: Firecracker vs Containers
+
+| Property | Containers (isolate) | Firecracker MicroVMs |
+|----------|---------------------|---------------------|
+| Kernel isolation | Shared host kernel | Dedicated guest kernel (KVM) |
+| Kernel zero-day impact | Full host compromise | Contained to VM |
+| Memory overhead | N/A | ~5MB per VM |
+| Network stack | veth pairs + bridge | No network — vsock only |
+| Storage | Monolithic image | Per-language rootfs (~768MB–4GB) |
+| Boot time | N/A (chroot) | ~150ms (snapshot restore) |

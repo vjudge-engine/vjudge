@@ -1,0 +1,55 @@
+name: Docker Image CI
+
+on:
+  pull_request:
+    branches: ["main"]
+    types: [closed]
+
+jobs:
+  build-and-push:
+    # Run only when a PR is merged into main
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+      - name: Extract metadata (vjudge)
+        id: meta_vjudge
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/vjudge
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Build and push Docker image (vjudge)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: production
+          push: true
+          tags: ${{ steps.meta_vjudge.outputs.tags }}
+          labels: ${{ steps.meta_vjudge.outputs.labels }}
+
+      - name: Build and push Docker image (firecracker)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.firecracker
+          push: true
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/vjudge:firecracker

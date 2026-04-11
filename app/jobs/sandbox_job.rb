@@ -28,6 +28,10 @@ class SandboxJob < ApplicationJob
       runner = build_runner(@submission)
 
       runner.initialize_sandbox
+      # Reset the snapshot TTL at the start of execution so the evictor doesn't
+      # expire the group's snapshot while this VM is still running (VMs can live
+      # 30–60s; TTL is only touched again at cleanup otherwise).
+      SandboxRunner::Firecracker::SNAPSHOT_CACHE.touch(runner.rootfs_group) if runner.respond_to?(:rootfs_group)
       runner.stage_files
 
       if runner.compile == :failure
