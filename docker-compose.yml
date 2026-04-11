@@ -2,7 +2,7 @@
 # docker-compose.yml - Firecracker-based deployment for VJudge
 # =============================================================================
 #
-# Architecture (Snapshot/Restore):
+# Architecture (Dynamic Vsock with TTL Cache):
 #
 #   ┌──────────────────────────────────────────────────────────────────────┐
 #   │  Docker Host (Linux, /dev/kvm)                                      │
@@ -18,36 +18,41 @@
 #   │  ┌────────────▼─────────────────────────────────────────────────┐   │
 #   │  │  worker (privileged, /dev/kvm)                               │   │
 #   │  │                                                              │   │
-#   │  │  ┌─ WARMUP (once per language group at startup) ──────────┐ │   │
-#   │  │  │  Cold-boot VM → wait agent → PAUSE → snapshot to disk  │ │   │
-#   │  │  │  Groups: gcc | python | node | jvm | all    [~8s each] │ │   │
-#   │  │  └────────────────────────────────────────────────────────┘ │   │
-#   │  │           │ snapshots saved                                  │   │
-#   │  │  ┌────────▼───────────────────────────────────────────────┐ │   │
-#   │  │  │  /tmp/firecracker-snapshots/ (tmpfs 32GB)              │ │   │
-#   │  │  │  ├── gcc/    {state.snap, memory.snap, rootfs.ext4}    │ │   │
-#   │  │  │  ├── python/ {state.snap, memory.snap, rootfs.ext4}    │ │   │
-#   │  │  │  ├── node/   {state.snap, memory.snap, rootfs.ext4}    │ │   │
-#   │  │  │  ├── jvm/    {state.snap, memory.snap, rootfs.ext4}    │ │   │
-#   │  │  │  └── all/    {state.snap, memory.snap, rootfs.ext4}    │ │   │
-#   │  │  └────────────────────────────────────────────────────────┘ │   │
-#   │  │           │ restore per submission                           │   │
-#   │  │  ┌────────▼───────────────────────────────────────────────┐ │   │
-#   │  │  │  PER SUBMISSION (fast path ~150ms)                     │ │   │
+#   │  │  DISK (permanent, survives restarts)                        │   │
+#   │  │  /opt/firecracker/snapshots/ (Docker volume)                │   │
+#   │  │  ├── gcc/     state.snap + memory.snap + rootfs.master.ext4 │   │
+#   │  │  ├── python/  1 snapshot per group, created once at prewarm │   │
+#   │  │  └── ...      reused forever (rootfs.master = template)     │   │
+#   │  │          │                                                   │   │
+#   │  │          │ load on demand (from disk to tmpfs)               │   │
+#   │  │          ▼                                                   │   │
+#   │  │  TMPFS (hot cache, TTL = 5 min, per-group eviction)         │   │
+#   │  │  /tmp/firecracker-snapshots/ (tmpfs 4GB)                    │   │
+#   │  │  ├── gcc/     ← active groups loaded from disk              │   │
+#   │  │  └── python/  ← idle groups evicted after TTL               │   │
+#   │  │          │                                                   │   │
+#   │  │          │ flock-protected restore (~150ms, per group)       │   │
+#   │  │          │ + per-group concurrency limit (MAX_VMS_PER_GROUP) │   │
+#   │  │          ▼                                                   │   │
+#   │  │  ┌────────────────────────────────────────────────────────┐ │   │
+#   │  │  │  PER SUBMISSION (fast path)                            │ │   │
+#   │  │  │  1. ensure_cached(group) → load from disk if needed    │ │   │
+#   │  │  │  2. cp rootfs.master → vm-rootfs/vm-<id>/rootfs.ext4   │ │   │
+#   │  │  │     (disk volume, NOT tmpfs — saves ~8GB RAM)          │ │   │
+#   │  │  │  3. flock(group):                                      │ │   │
+#   │  │  │     symlink rootfs.ext4 → vm copy                     │ │   │
+#   │  │  │     restore VM (FC opens FDs)                          │ │   │
+#   │  │  │     rename vsock.sock → per-VM name                   │ │   │
+#   │  │  │     rm symlink → unlock                                │ │   │
+#   │  │  │  4. VM runs independently (own FDs)                    │ │   │
+#   │  │  │  5. vsock: reset → compile → run → collect             │ │   │
+#   │  │  │  6. Shutdown → cleanup                                 │ │   │
 #   │  │  │                                                        │ │   │
-#   │  │  │  1. Acquire GROUP_MUTEX[lang_group]                    │ │   │
-#   │  │  │  2. Restore VM from snapshot                           │ │   │
-#   │  │  │  3. Vsock connect (CID=3, port 5000)                  │ │   │
-#   │  │  │         Host ◄──── vsock ────► Guest Agent             │ │   │
-#   │  │  │  4. reset  → clear /sandbox                           │ │   │
-#   │  │  │  5. stage  → write source code + stdin                │ │   │
-#   │  │  │  6. compile → gcc/javac/etc (with RLIMIT_CPU)         │ │   │
-#   │  │  │  7. run     → execute with resource limits             │ │   │
-#   │  │  │  8. collect ← stdout, stderr, time, memory             │ │   │
-#   │  │  │  9. shutdown → agent exits, VM dies, cleanup           │ │   │
+#   │  │  │  /tmp/firecracker-vms/ (tmpfs 512MB, ephemeral)        │ │   │
+#   │  │  │  └── vm-<uuid>/ {fc.sock, fc.log}                     │ │   │
 #   │  │  │                                                        │ │   │
-#   │  │  │  /tmp/firecracker-vms/ (tmpfs 8GB, ephemeral)         │ │   │
-#   │  │  │  └── vm-<uuid>/ {fc.sock, fc.log, vsock.sock}         │ │   │
+#   │  │  │  /opt/firecracker/vm-rootfs/ (Docker volume, on disk)  │ │   │
+#   │  │  │  └── vm-<uuid>/ {rootfs.ext4 (per-VM copy, ~300MB)}   │ │   │
 #   │  │  └────────────────────────────────────────────────────────┘ │   │
 #   │  └──────────────────────────────────────────────────────────────┘   │
 #   └──────────────────────────────────────────────────────────────────────┘
@@ -92,6 +97,8 @@ services:
       - ./vjudge.conf:/vjudge.conf:ro
       - ./vjudge.conf:/judge0.conf:ro
       - ./firecracker/images:/opt/firecracker/rootfs:ro
+      - snapshots:/opt/firecracker/snapshots
+      - vm-rootfs:/opt/firecracker/vm-rootfs
     privileged: true
     devices:
       - /dev/kvm:/dev/kvm
@@ -101,8 +108,12 @@ services:
       - FIRECRACKER_ROOTFS_DIR=/opt/firecracker/rootfs
       - FIRECRACKER_WORKDIR=/tmp/firecracker-vms
       - FIRECRACKER_SNAPSHOT_DIR=/tmp/firecracker-snapshots
+      - FIRECRACKER_SNAPSHOT_DISK_DIR=/opt/firecracker/snapshots
+      - FIRECRACKER_VM_ROOTFS_DIR=/opt/firecracker/vm-rootfs
+      - SNAPSHOT_CACHE_TTL=300
+      - MAX_VMS_PER_GROUP=5
     tmpfs:
-      - /tmp/firecracker-vms:exec,size=2G,mode=1777
+      - /tmp/firecracker-vms:exec,size=512M,mode=1777
       - /tmp/firecracker-snapshots:exec,size=4G,mode=1777
     <<: *default-logging
     restart: always
@@ -130,3 +141,5 @@ services:
 
 volumes:
   data:
+  snapshots:
+  vm-rootfs:

@@ -6,6 +6,7 @@ require "timeout"
 require "securerandom"
 require "fileutils"
 require "monitor"
+require_relative "snapshot_cache"
 
 # =============================================================================
 # SandboxRunner::Firecracker — runs code inside Firecracker MicroVMs.
@@ -18,23 +19,35 @@ require "monitor"
 #   │                     │ ◀── response ─── │                    │
 #   └────────────────────┘                  └────────────────────┘
 #
-# Snapshot/Restore flow:
-#   ONE TIME per language group (at worker startup via pre-warm script):
-#     cold-boot VM → wait for agent → pause → snapshot → stop
+# Snapshot/Restore with dynamic vsock + TTL cache:
+#   DISK (permanent):  /opt/firecracker/snapshots/{group}/
+#     state.snap + memory.snap + rootfs.master.ext4 — survives restarts
 #
-#   PER SUBMISSION (fast path, ~150ms instead of 8s):
-#     restore from snapshot → reset /sandbox → stage → compile → run → destroy
+#   TMPFS (hot cache): /tmp/firecracker-snapshots/{group}/
+#     Loaded on demand from disk, evicted after SNAPSHOT_CACHE_TTL idle
+#
+#   PER SUBMISSION (fast path):
+#     1. ensure_cached(group) → load from disk to tmpfs if needed
+#     2. Copy rootfs.master.ext4 → vm_workdir/rootfs.ext4 (per-VM, outside lock)
+#     3. flock(group) → symlink rootfs.ext4 + restore VM + rename vsock → unlock
+#     4. VM runs independently (own rootfs FD, own vsock socket)
+#     5. Vsock: reset → stage → compile → run → collect
+#     6. Shutdown → cleanup
+#
+#   Lock hold time: ~150ms (restore only), NOT the full VM lifetime.
+#   This allows unlimited concurrent VMs per group.
 #
 # Cold-boot fallback:
-#   If snapshot does not exist, falls back to the original cold-boot path
-#   automatically. No configuration needed.
+#   If snapshot does not exist on disk or in cache, falls back to the
+#   original cold-boot path automatically. No configuration needed.
 #
 # Requirements on the worker host:
 #   - /dev/kvm access (Firecracker needs KVM)
 #   - firecracker binary in PATH
 #   - vmlinux kernel at FIRECRACKER_KERNEL_PATH
 #   - rootfs images at FIRECRACKER_ROOTFS_DIR
-#   - snapshot dir at FIRECRACKER_SNAPSHOT_DIR (writable)
+#   - snapshot cache dir at FIRECRACKER_SNAPSHOT_DIR (tmpfs, writable)
+#   - snapshot disk dir at FIRECRACKER_SNAPSHOT_DISK_DIR (persistent, writable)
 # =============================================================================
 module SandboxRunner
   class Firecracker < Base
@@ -47,14 +60,21 @@ module SandboxRunner
     FC_KERNEL_PATH     = ENV.fetch("FIRECRACKER_KERNEL_PATH", "/opt/firecracker/kernels/vmlinux.bin")
     FC_ROOTFS_DIR      = ENV.fetch("FIRECRACKER_ROOTFS_DIR", "/opt/firecracker/rootfs")
     FC_WORKDIR         = ENV.fetch("FIRECRACKER_WORKDIR", "/tmp/firecracker-vms")
+    FC_VM_ROOTFS_DIR   = ENV.fetch("FIRECRACKER_VM_ROOTFS_DIR", "/opt/firecracker/vm-rootfs")
     FC_SNAPSHOT_DIR    = ENV.fetch("FIRECRACKER_SNAPSHOT_DIR", "/tmp/firecracker-snapshots")
+    FC_SNAPSHOT_DISK_DIR = ENV.fetch("FIRECRACKER_SNAPSHOT_DISK_DIR", "/opt/firecracker/snapshots")
 
-    # Per-group mutexes — Firecracker bakes the vsock UDS path into the snapshot,
-    # and PUT/PATCH /vsock is not supported after VM load. The vsock socket lives
-    # at snap_dir/vsock.sock and cannot be remapped. We serialize restores within
-    # the same group so only one VM at a time binds that socket. The restore itself
-    # completes in ~150ms, so queuing is negligible in practice.
-    GROUP_MUTEXES = Hash.new { |h, k| h[k] = Monitor.new }
+    # Max concurrent VMs per language group. Prevents one language from hogging
+    # all workers. E.g. with 28 workers and 4 groups, set to 10 so each group
+    # can use at most 10 workers, leaving capacity for others.
+    MAX_VMS_PER_GROUP  = ENV.fetch("MAX_VMS_PER_GROUP", "10").to_i
+
+    # Shared snapshot cache: disk for persistence, tmpfs for fast restore, TTL for eviction.
+    SNAPSHOT_CACHE = SnapshotCache.new(
+      disk_dir:  FC_SNAPSHOT_DISK_DIR,
+      cache_dir: FC_SNAPSHOT_DIR,
+      ttl:       ENV.fetch("SNAPSHOT_CACHE_TTL", "300").to_i
+    )
 
     # Map language groups to rootfs images
     LANGUAGE_ROOTFS_MAP = {
@@ -66,28 +86,47 @@ module SandboxRunner
     }.freeze
 
     attr_reader :vm_id, :socket_path, :vm_workdir, :fc_pid,
-                :guest_stdout, :guest_stderr, :guest_metadata
+                :guest_stdout, :guest_stderr, :guest_metadata,
+                :rootfs_group
 
     def initialize_sandbox
       @vm_id       = "vm-#{submission.id}-#{SecureRandom.hex(4)}"
       @vm_workdir  = File.join(FC_WORKDIR, vm_id)
+      @vm_rootfs_dir = File.join(FC_VM_ROOTFS_DIR, vm_id)
       @socket_path = File.join(vm_workdir, "firecracker.sock")
 
       FileUtils.mkdir_p(vm_workdir)
+      FileUtils.mkdir_p(@vm_rootfs_dir)
 
       @rootfs_group = resolve_rootfs_group
 
-      if snapshot_ready?(@rootfs_group)
-        # Acquire the per-group mutex and hold it until cleanup.
-        # Firecracker bakes snap_dir/vsock.sock into the snapshot; we cannot remap
-        # it after load, so only one restored VM per group may be alive at a time.
-        @group_mutex = GROUP_MUTEXES[@rootfs_group]
-        @group_mutex.mon_enter
-        restore_vm   # ~150ms
+      # Acquire a per-group concurrency slot (flock-based, cross-process safe).
+      # Blocks if all MAX_VMS_PER_GROUP slots for this group are taken.
+      @group_slot_fh, @group_slot_id = acquire_group_slot(@rootfs_group)
+
+      # Ensure the group's snapshot is in tmpfs cache (loads from disk if needed)
+      cached_path = SNAPSHOT_CACHE.ensure_cached(@rootfs_group)
+
+      if cached_path
+        # Acquire the restore lock BEFORE copying rootfs so the evictor cannot
+        # delete the snapshot directory in the window between ensure_cached and
+        # the lock acquisition inside restore_vm (~1-2s for a 300MB cp).
+        restore_lock_fh = File.open(
+          File.join(cached_path, ".restore.lock"),
+          File::RDWR | File::CREAT, 0644
+        )
+        restore_lock_fh.flock(File::LOCK_EX)
+
+        # Copy rootfs to per-VM dir on DISK (not tmpfs — 28 × 300MB would blow the tmpfs budget).
+        # Firecracker uses this as a writable block device; disk speed is fine.
+        @vm_rootfs = File.join(@vm_rootfs_dir, "rootfs.ext4")
+        system("cp", "--reflink=auto", File.join(cached_path, "rootfs.master.ext4"), @vm_rootfs)
+
+        restore_vm(restore_lock_fh)   # passes pre-acquired lock; flock released inside restore_vm
       else
-        # Fallback: cold boot (happens if pre-warm hasn't run yet)
+        # Fallback: cold boot (happens if snapshot hasn't been created yet)
         @rootfs_path = resolve_rootfs
-        rootfs_copy  = File.join(vm_workdir, "rootfs.ext4")
+        rootfs_copy  = File.join(@vm_rootfs_dir, "rootfs.ext4")
         system("cp", "--reflink=auto", @rootfs_path, rootfs_copy)
         @rootfs_path = rootfs_copy
         start_vm
@@ -217,68 +256,73 @@ module SandboxRunner
 
     def cleanup(raise_exception: true)
       stop_vm
+      # Remove per-VM vsock socket (lives in snap_dir, not vm_workdir)
+      FileUtils.rm_f(@vsock_path) if @vsock_path
       FileUtils.rm_rf(vm_workdir) if vm_workdir && Dir.exist?(vm_workdir)
+      # Remove per-VM rootfs copy (lives on disk volume, not tmpfs)
+      FileUtils.rm_rf(@vm_rootfs_dir) if @vm_rootfs_dir && Dir.exist?(@vm_rootfs_dir)
     rescue => e
       raise e if raise_exception
     ensure
-      # Release the per-group mutex acquired in initialize_sandbox (restore path only)
-      @group_mutex&.mon_exit
-      @group_mutex = nil
+      # Release the per-group concurrency slot so another worker can use it
+      release_group_slot
+      # Touch cache TTL so the snapshot stays warm while submissions are active
+      SNAPSHOT_CACHE.touch(@rootfs_group) if @rootfs_group
     end
 
     # =========================================================================
     # Snapshot management — called externally by the pre-warm script
     # =========================================================================
 
-    # Create a snapshot for a given language group.
+    # Create a snapshot for a given language group (1 snapshot per group).
+    # Cold-boots a VM, pauses, snapshots into tmpfs, persists to disk, evicts tmpfs.
     # Safe to call concurrently — uses a file lock so only one process does it.
-    # Returns true if snapshot was created, false if it already existed.
+    # Returns true if created, false if already existed.
     def self.create_snapshot(group_name)
-      snap_dir  = File.join(FC_SNAPSHOT_DIR, group_name)
-      lock_path = "#{snap_dir}.lock"
-
+      # Lock on the DISK volume (shared across containers), not the per-container
+      # tmpfs. Without this, two worker containers starting simultaneously both
+      # see "not on disk" and both cold-boot + write the same snapshot files,
+      # corrupting state.snap / memory.snap.
+      lock_path = File.join(FC_SNAPSHOT_DISK_DIR, "#{group_name}.lock")
       FileUtils.mkdir_p(File.dirname(lock_path))
 
       File.open(lock_path, File::RDWR | File::CREAT, 0644) do |f|
         f.flock(File::LOCK_EX)
 
-        if snapshot_files_exist?(snap_dir)
-          puts "[Snapshot] #{group_name}: already exists, skipping."
+        # Skip if already on disk (survives container restarts)
+        if SNAPSHOT_CACHE.on_disk?(group_name)
+          puts "[Snapshot] #{group_name}: already on disk, skipping."
           return false
         end
 
         puts "[Snapshot] #{group_name}: creating (cold boot)..."
+        snap_dir = File.join(FC_SNAPSHOT_DIR, group_name)
         runner = new_for_snapshot(group_name)
         runner.send(:do_create_snapshot, snap_dir)
-        puts "[Snapshot] #{group_name}: done → #{snap_dir}"
+
+        # Persist from tmpfs to disk, then evict from tmpfs.
+        # Prewarm creates many groups sequentially — tmpfs may not hold them all.
+        SNAPSHOT_CACHE.persist_to_disk(group_name)
+        SNAPSHOT_CACHE.evict(group_name)
+
+        puts "[Snapshot] #{group_name}: done → disk: #{FC_SNAPSHOT_DISK_DIR}/#{group_name}"
         true
       end
     end
 
     def self.snapshot_ready_for_group?(group_name)
-      snap_dir = File.join(FC_SNAPSHOT_DIR, group_name)
-      snapshot_files_exist?(snap_dir)
+      SNAPSHOT_CACHE.on_disk?(group_name)
     end
 
-    private_class_method def self.snapshot_files_exist?(snap_dir)
-      File.exist?(File.join(snap_dir, "state.snap")) &&
-        File.exist?(File.join(snap_dir, "memory.snap"))
-    end
-
-    # Build a throwaway runner instance for snapshot creation
+    # Build a throwaway runner instance for snapshot creation.
     private_class_method def self.new_for_snapshot(group_name)
-      # Find a rootfs for this group
-      rootfs_src = if group_name == "all"
-                     File.join(FC_ROOTFS_DIR, "rootfs-all.ext4")
-                   else
-                     File.join(FC_ROOTFS_DIR, "rootfs-#{group_name}.ext4")
-                   end
-
+      rootfs_src = File.join(FC_ROOTFS_DIR, "rootfs-#{group_name}.ext4")
       raise "No rootfs found for group #{group_name}: #{rootfs_src}" unless File.exist?(rootfs_src)
 
       snap_dir     = File.join(FC_SNAPSHOT_DIR, group_name)
-      # The rootfs for snapshot boot lives permanently inside the snapshot dir.
-      # Firecracker bakes this path into state.snap, so restore MUST use the same path.
+      # Firecracker bakes rootfs path into state.snap as snap_dir/rootfs.ext4.
+      # After snapshot, we rename to rootfs.master.ext4 (the template).
+      # At restore time, a per-VM symlink at rootfs.ext4 tricks Firecracker.
       snap_rootfs  = File.join(snap_dir, "rootfs.ext4")
 
       FileUtils.mkdir_p(snap_dir)
@@ -287,9 +331,7 @@ module SandboxRunner
       snap_vm_id   = "snap-#{group_name}-#{SecureRandom.hex(4)}"
       snap_workdir = File.join(FC_WORKDIR, snap_vm_id)
       snap_socket  = File.join(snap_workdir, "firecracker.sock")
-      # vsock also lives in snap_dir so it survives workdir cleanup.
-      # On restore, Firecracker binds snap_dir/vsock.sock initially,
-      # then we PATCH /vsock to move it to the per-VM workdir.
+      # vsock lives in snap_dir during cold-boot so the path is baked into state.snap
       snap_vsock   = File.join(snap_dir, "vsock.sock")
 
       FileUtils.mkdir_p(snap_workdir)
@@ -310,15 +352,43 @@ module SandboxRunner
     # Snapshot instance methods
     # =========================================================================
 
-    def snapshot_ready?(group_name)
-      self.class.snapshot_ready_for_group?(group_name)
-    end
-
     def snap_dir
       File.join(FC_SNAPSHOT_DIR, @rootfs_group)
     end
 
-    # Create snapshot: cold-boot → wait for agent → pause → snapshot → stop
+    # Acquire one of MAX_VMS_PER_GROUP flock slots for the given group.
+    # Uses numbered lock files — works across forked Resque processes.
+    # Returns [file_handle, slot_id] immediately if a slot is free, blocks if all are taken.
+    def acquire_group_slot(group)
+      slot_dir = File.join(FC_SNAPSHOT_DIR, group)
+      FileUtils.mkdir_p(slot_dir)
+
+      # Try non-blocking on each slot — grab the first free one
+      MAX_VMS_PER_GROUP.times do |i|
+        fh = File.open(File.join(slot_dir, ".vm_slot.#{i}.lock"), File::RDWR | File::CREAT, 0644)
+        if fh.flock(File::LOCK_EX | File::LOCK_NB)
+          return [fh, i]
+        end
+        fh.close
+      end
+
+      # All slots taken — block on a random one to distribute waiters evenly
+      slot = rand(MAX_VMS_PER_GROUP)
+      fh = File.open(File.join(slot_dir, ".vm_slot.#{slot}.lock"), File::RDWR | File::CREAT, 0644)
+      fh.flock(File::LOCK_EX)  # blocks until released
+      [fh, slot]
+    end
+
+    # Release the per-group concurrency slot held by this VM.
+    def release_group_slot
+      if @group_slot_fh
+        @group_slot_fh.flock(File::LOCK_UN)
+        @group_slot_fh.close
+        @group_slot_fh = nil
+      end
+    end
+
+    # Create snapshot: cold-boot → wait for agent → pause → snapshot → rename rootfs → stop
     def do_create_snapshot(target_snap_dir)
       FileUtils.mkdir_p(target_snap_dir)
 
@@ -338,10 +408,15 @@ module SandboxRunner
       puts "[Snapshot] Paused and snapshotted VM #{vm_id}"
     ensure
       stop_vm_hard
-      # Remove the vsock socket left by Firecracker — restore_vm will also do this,
-      # but cleaning up here avoids confusion if pre-warm is inspected manually.
+      # Rename rootfs.ext4 → rootfs.master.ext4 (the read-only template).
+      # state.snap has snap_dir/rootfs.ext4 baked in — at restore time we
+      # create a symlink at that path pointing to the per-VM writable copy.
+      rootfs_orig  = File.join(target_snap_dir, "rootfs.ext4")
+      rootfs_master = File.join(target_snap_dir, "rootfs.master.ext4")
+      File.rename(rootfs_orig, rootfs_master) if File.exist?(rootfs_orig)
+      # Remove the vsock socket left by Firecracker
       FileUtils.rm_f(File.join(target_snap_dir, "vsock.sock"))
-      # Only remove the workdir (sockets/logs), NOT the snap_dir which holds rootfs.ext4
+      # Only remove the workdir (sockets/logs), NOT the snap_dir which holds the snapshot
       FileUtils.rm_rf(vm_workdir) if vm_workdir && Dir.exist?(vm_workdir)
     end
 
@@ -395,41 +470,74 @@ module SandboxRunner
       puts "[FC:#{vm_id}] Cold-booted VM"
     end
 
-    def restore_vm
-      # Caller (initialize_sandbox) already holds the per-group mutex.
-      # Firecracker bakes snap_dir/vsock.sock into the snapshot — cannot be remapped.
-      snap_vsock = File.join(snap_dir, "vsock.sock")
+    def restore_vm(lock_fh = nil)
+      sd = snap_dir
+      lock_file = File.join(sd, ".restore.lock")
+      rootfs_link = File.join(sd, "rootfs.ext4")
+      snap_vsock  = File.join(sd, "vsock.sock")
+      # Rename vsock WITHIN snap_dir (same tmpfs) to avoid EXDEV.
+      # snap_dir and vm_workdir are on separate tmpfs mounts — rename(2) can't cross them.
+      vm_vsock    = File.join(sd, "vsock.#{vm_id}.sock")
 
-      # Remove any leftover socket file (socket, symlink, or regular file).
-      # File.exist? returns false for dangling symlinks and some socket types,
-      # so use rm_f which is unconditional and doesn't raise if absent.
-      FileUtils.rm_f(snap_vsock)
+      # ── flock-protected critical section (~150ms) ──────────────────────
+      # Only one process restores from the same group snapshot at a time.
+      # After restore, we rename vsock.sock to per-VM path and release.
+      # lock_fh may be pre-acquired by initialize_sandbox (to close the TOCTOU
+      # window between ensure_cached and restore_vm); if nil, acquire it here.
+      lock_fh ||= begin
+        fh = File.open(lock_file, File::RDWR | File::CREAT, 0644)
+        fh.flock(File::LOCK_EX)
+        fh
+      end
 
-      @fc_pid = spawn(
-        FC_BINARY,
-        "--api-sock", socket_path,
-        "--id", vm_id,
-        "--level", "Warning",
-        out: File.join(vm_workdir, "fc.log"),
-        err: File.join(vm_workdir, "fc.err")
-      )
+      begin
+        # Symlink baked rootfs path → per-VM writable copy (on disk volume)
+        FileUtils.rm_f(rootfs_link)
+        File.symlink(@vm_rootfs, rootfs_link)
 
-      wait_for_socket(socket_path, timeout: 5)
+        # Remove stale vsock socket from previous restore
+        FileUtils.rm_f(snap_vsock)
 
-      fc_api_put("/snapshot/load", {
-        snapshot_path: File.join(snap_dir, "state.snap"),
-        mem_backend: {
-          backend_type: "File",
-          backend_path: File.join(snap_dir, "memory.snap")
-        },
-        enable_diff_snapshots: false,
-        resume_vm: true
-      })
+        # Spawn Firecracker and load snapshot
+        @fc_pid = spawn(
+          FC_BINARY,
+          "--api-sock", socket_path,
+          "--id", vm_id,
+          "--level", "Warning",
+          out: File.join(vm_workdir, "fc.log"),
+          err: File.join(vm_workdir, "fc.err")
+        )
 
-      puts "[FC:#{vm_id}] Restored from snapshot (group: #{@rootfs_group})"
+        wait_for_socket(socket_path, timeout: 5)
 
-      # snap_vsock is now bound by Firecracker — store for send_to_agent
-      @vsock_path = snap_vsock
+        fc_api_put("/snapshot/load", {
+          snapshot_path: File.join(sd, "state.snap"),
+          mem_backend: {
+            backend_type: "File",
+            backend_path: File.join(sd, "memory.snap")
+          },
+          enable_diff_snapshots: false,
+          resume_vm: true
+        })
+
+        # Wait for Firecracker to bind vsock.sock. The HTTP 204 response can return
+        # before the socket file appears on the filesystem (brief async window).
+        wait_for_socket(snap_vsock, timeout: 3)
+
+        # Firecracker has opened rootfs.ext4 (via symlink → vm copy) and bound vsock.sock.
+        # FDs are now held — we can safely rename vsock and remove the symlink.
+        File.rename(snap_vsock, vm_vsock)
+        FileUtils.rm_f(rootfs_link)
+
+        puts "[FC:#{vm_id}] Restored from snapshot (group: #{@rootfs_group}, slot: #{@group_slot_id}/#{MAX_VMS_PER_GROUP})"
+      ensure
+        lock_fh.flock(File::LOCK_UN)
+        lock_fh.close
+      end
+      # ── end critical section ───────────────────────────────────────────
+
+      # VM runs independently now — own rootfs FD, own vsock path
+      @vsock_path = vm_vsock
 
       wait_for_agent(RESTORE_TIMEOUT)
     end
@@ -540,7 +648,7 @@ module SandboxRunner
     end
 
     def send_to_agent(action, payload)
-      # @vsock_path: set to snap_dir/vsock.sock after snapshot restore.
+      # @vsock_path: set to snap_dir/vsock.{vm_id}.sock after snapshot restore (renamed within same tmpfs).
       # @snap_vsock: set to snap_dir/vsock.sock during snapshot creation.
       # Fallback: vm_workdir/vsock.sock for cold-boot path.
       vsock_path = @vsock_path || @snap_vsock || File.join(vm_workdir, "vsock.sock")
