@@ -1,5 +1,6 @@
 # Python rootfs — Python 2 and Python 3 execution.
-FROM judge0/compilers:1.4.0 AS compilers
+FROM python:2.7.17-buster AS python27
+FROM python:3.8.1-buster AS python381
 
 FROM ubuntu:22.04
 
@@ -13,8 +14,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy Python runtimes from the judge0 compilers image
-COPY --from=compilers /usr/local/python-2.7.17 /usr/local/python-2.7.17
-COPY --from=compilers /usr/local/python-3.8.1  /usr/local/python-3.8.1
+# Copy Python runtimes from dedicated upstream images while preserving the
+# existing paths used by the language registry.
+COPY --from=python27 /usr/local/ /usr/local/python-2.7.17/
+COPY --from=python381 /usr/local/ /usr/local/python-3.8.1/
 
-RUN mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta
+RUN printf '%s\n%s\n' \
+    '/usr/local/python-2.7.17/lib' \
+    '/usr/local/python-3.8.1/lib' \
+    > /etc/ld.so.conf.d/vjudge-python.conf && \
+    ldconfig && \
+    mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta

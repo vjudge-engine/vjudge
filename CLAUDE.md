@@ -23,7 +23,7 @@ Resque worker process
         └── SandboxRunner::Firecracker  (or ::Isolate if SANDBOX_BACKEND=isolate)
               ├── SnapshotCache.restore(group)   ← ~150ms from tmpfs or disk
               ├── Spawn Firecracker MicroVM
-              ├── vsock ↔ vjudge-agent.py (Python 2.7, PID 1 inside VM)
+      ├── vsock ↔ vjudge-agent (Go, PID 1 inside VM)
               │     reset → stage_files → compile → run → collect_results
               ├── Write results to PostgreSQL (status, time, memory, stdout, stderr…)
               └── HTTP PUT to callback_url (if set)
@@ -75,12 +75,12 @@ db/
 
 firecracker/
   guest-agent/
-    vjudge-agent.py     Python 2.7 vsock listener — PID 1 inside every MicroVM
+    *.go                Go vsock listener sources — compiled into vjudge-agent
   rootfs/
     Dockerfile.*        One Dockerfile per language group
     build-rootfs.sh     Exports a Docker container → ext4 image for Firecracker
     build-all-rootfs.sh Builds all groups sequentially
-    init.sh             /init script that starts vjudge-agent.py inside the VM
+    init.sh             /init script that starts /usr/local/bin/vjudge-agent inside the VM
 
 scripts/
   load-config           Sources vjudge.conf into the environment
@@ -229,7 +229,7 @@ Unrecognized IDs fall back to `all`. The `all` rootfs (~4 GB) contains every lan
 
 ### vsock Protocol (Host ↔ Guest Agent)
 
-The Ruby runner communicates with `vjudge-agent.py` inside the VM over `AF_VSOCK` (CID=3, port 5000) using length-prefixed JSON:
+The Ruby runner communicates with `vjudge-agent` inside the VM over `AF_VSOCK` (CID=3, port 5000) using length-prefixed JSON:
 
 ```
 Host sends:    "<bytecount>\n<json>"
@@ -238,7 +238,7 @@ Guest replies: "<bytecount>\n<json>"
 
 Action sequence per submission: `ping` → `reset` → `stage` → `compile` (if needed) → `run` → `shutdown`
 
-Key file: `firecracker/guest-agent/vjudge-agent.py`
+Key files: `firecracker/guest-agent/*.go`
 
 ### Base64 Encoding
 
@@ -396,7 +396,7 @@ All variables are defined with defaults in `vjudge.conf` and loaded as `Config::
 
 **`IsolateRunner` is the enqueue facade.** Despite its name, `app/helpers/isolate_runner.rb` delegates to `SandboxJob` regardless of backend. Always use `IsolateRunner.perform_later(submission)` to enqueue — it also handles `queued_at` and `queue_host` tracking.
 
-**Python 2.7 guest agent.** `vjudge-agent.py` is Python 2.7 because `AF_VSOCK` required raw `ctypes` syscalls at the time of writing. It runs as PID 1 inside the VM via `/init`. Rewriting it in Go is on the roadmap (see BACKLOG.md step 3).
+**Go guest agent.** `vjudge-agent` is a Go binary built from `firecracker/guest-agent/*.go`. It uses raw `golang.org/x/sys/unix` vsock syscalls, runs as PID 1 inside the VM via `/init`, and avoids the Python runtime dependency.
 
 **`wait=true` is a polling loop.** The synchronous mode sleeps 0.5 s and polls PostgreSQL — not ActionCable or SSE. With high load, prefer async mode and use `callback_url`.
 
@@ -429,7 +429,7 @@ See `docs/BACKLOG.md` for the full prioritized list.
 |------|--------|-------------|
 | 1 | **Done** | Snapshot/Restore — 50× speedup (8 s → 150 ms) |
 | 2 | Planned | VM Pool — pre-warmed VMs per worker to eliminate restore latency |
-| 3 | Planned | Rewrite `vjudge-agent` in Go 1.21+ — eliminate Python 2.7 overhead |
+| 3 | Done | Rewrite `vjudge-agent` in Go — eliminate Python 2.7 overhead |
 | 4 | Planned | cgroup v2 host-side quotas — prevent OOM under high concurrency |
 | 5 | Planned | Firecracker `jailer` hardening — defense-in-depth for KVM breakout |
 
@@ -447,5 +447,5 @@ The two-tier snapshot cache (disk → tmpfs) was designed so that large groups t
 | `app/jobs/sandbox_job.rb` | Orchestrates compile→run pipeline, backend selection, callbacks |
 | `app/helpers/config.rb` | All runtime configuration constants |
 | `app/models/submission.rb` | Base64 accessors, validations, defaults |
-| `firecracker/guest-agent/vjudge-agent.py` | The other half of the vsock conversation |
+| `firecracker/guest-agent/*.go` | The other half of the vsock conversation |
 | `vjudge.conf` | Every configurable parameter with defaults and comments |

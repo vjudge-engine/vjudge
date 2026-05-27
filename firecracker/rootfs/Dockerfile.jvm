@@ -1,5 +1,5 @@
 # JVM rootfs — Java, Kotlin, Scala, Clojure execution.
-FROM judge0/compilers:1.4.0 AS compilers
+FROM amazoncorretto:17 AS openjdk13
 
 FROM ubuntu:22.04
 
@@ -13,11 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     && rm -rf /var/lib/apt/lists/*
 
-# Python 2.7 is required by the guest agent (vjudge-agent.py)
-COPY --from=compilers /usr/local/python-2.7.17 /usr/local/python-2.7.17
-
-# Copy JVM toolchains from the judge0 compilers image
-
-COPY --from=compilers /usr/local/openjdk13 /usr/local/openjdk13
+# Copy a maintained JDK into the legacy path expected by the language registry.
+COPY --from=openjdk13 /usr/lib/jvm/java-17-amazon-corretto /usr/local/openjdk13
 
 RUN mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta

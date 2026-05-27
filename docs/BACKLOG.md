@@ -18,12 +18,12 @@ This document outlines the strategic backlog for improving the efficiency, secur
 - A background orchestrator continuously replenishes the pool.
 - **Impact:** Entirely masks boot latency from the end-user request lifecycle.
 
-## 3. Rewrite Guest Agent in Rust or Go 1.21+
-**Current State:** The guest agent is written in Python 2.7 because older Go versions lacked `AF_VSOCK` standard library support. The Python interpreter takes ~300-500ms to initialize inside the VM and inflates the `rootfs` by ~30MB.
+## 3. Guest Agent Rewrite to Go 1.22
+**Current State:** The guest agent now builds as a standalone Go binary using raw `golang.org/x/sys/unix` vsock syscalls instead of the Python 2.7 runtime.
 **Improvement:** 
-- Rewrite `vjudge-agent.py` in **Rust** or use modern **Go 1.21+** (which introduced `golang.org/x/sys/unix` with native vsock support).
-- Compile as a standalone, statically linked binary.
-- **Impact:** Strips Python from the root filesystems, vastly shrinking disk size, and eliminates interpreter load times. Agent starts instantly when `init` executes.
+- Keep the guest protocol stable while shipping a statically linked Linux binary into each rootfs.
+- Avoid Go's `net.FileListener()` path and operate on the raw `AF_VSOCK` file descriptor directly.
+- **Impact:** Removes the Python runtime from the execution path, keeps rootfs packaging smaller, and avoids interpreter startup overhead when `/init` launches the agent.
 
 ## 4. Defense-in-Depth with `jailer`
 **Current State:** The `firecracker` binary is launched directly by the Ruby runner as a standard process.

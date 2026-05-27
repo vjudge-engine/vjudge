@@ -21,6 +21,7 @@ SIZE_MB="${2:-1024}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OUTPUT_DIR="${SCRIPT_DIR}/../images"
 DOCKERFILE="${SCRIPT_DIR}/Dockerfile.${LANG_GROUP}"
+AGENT_DIR="${SCRIPT_DIR}/../guest-agent"
 
 mkdir -p "${OUTPUT_DIR}"
 
@@ -33,19 +34,46 @@ fi
 
 IMAGE_TAG="vjudge-rootfs-${LANG_GROUP}"
 ROOTFS_FILE="${OUTPUT_DIR}/rootfs-${LANG_GROUP}.ext4"
+AGENT_BINARY=$(mktemp /tmp/vjudge-agent-XXXXXX)
+AGENT_GO_VERSION=$(awk '/^go / { print $2; exit }' "${AGENT_DIR}/go.mod")
+AGENT_GO_IMAGE_TAG="${AGENT_GO_VERSION%.*}"
+
+cleanup() {
+    docker rm -f "${CONTAINER_ID:-}" >/dev/null 2>&1 || true
+    sudo umount "${MOUNT_DIR:-}" >/dev/null 2>&1 || true
+    if [ -n "${MOUNT_DIR:-}" ]; then
+        rmdir "${MOUNT_DIR}" >/dev/null 2>&1 || true
+    fi
+    sudo rm -f "${BUILD_EXT4:-}" "${AGENT_BINARY:-}" >/dev/null 2>&1 || rm -f "${BUILD_EXT4:-}" "${AGENT_BINARY:-}" || true
+}
+
+trap cleanup EXIT
 
 echo "==> Building Docker image: ${IMAGE_TAG}"
-docker build -t "${IMAGE_TAG}" -f "${DOCKERFILE}" "${SCRIPT_DIR}"
+docker build \
+    -t "${IMAGE_TAG}" \
+    -f "${DOCKERFILE}" \
+    "${SCRIPT_DIR}"
+
+echo "==> Building guest agent..."
+docker run --rm \
+    --user "$(id -u):$(id -g)" \
+    -v "${AGENT_DIR}:/src" \
+    -v "$(dirname "${AGENT_BINARY}"):/out" \
+    -w /src \
+    -e CGO_ENABLED=0 \
+    -e GOOS=linux \
+    -e GOARCH=amd64 \
+    "golang:${AGENT_GO_IMAGE_TAG}" \
+    /usr/local/go/bin/go build -o "/out/$(basename "${AGENT_BINARY}")" .
 
 echo "==> Creating container and exporting filesystem..."
 CONTAINER_ID=$(docker create "${IMAGE_TAG}" /bin/true)
-trap "docker rm -f ${CONTAINER_ID} >/dev/null 2>&1 || true" EXIT
 
 echo "==> Creating ext4 image (${SIZE_MB}MB)..."
 # Build on native Linux fs (/tmp) to avoid NTFS/WSL ext4 corruption,
 # then copy the finished image to the output directory.
 BUILD_EXT4=$(mktemp /tmp/rootfs-XXXXXX.ext4)
-trap "docker rm -f ${CONTAINER_ID} >/dev/null 2>&1 || true; rm -f ${BUILD_EXT4}" EXIT
 dd if=/dev/zero of="${BUILD_EXT4}" bs=1M count="${SIZE_MB}"
 mkfs.ext4 "${BUILD_EXT4}"
 
@@ -55,11 +83,11 @@ sudo mount -o loop "${BUILD_EXT4}" "${MOUNT_DIR}"
 echo "==> Extracting container filesystem..."
 docker export "${CONTAINER_ID}" | sudo tar -xf - -C "${MOUNT_DIR}"
 
-# Install the vsock guest agent (Python)
+# Install the vsock guest agent (Go)
 echo "==> Installing guest agent..."
-if [ -f "${SCRIPT_DIR}/../guest-agent/vjudge-agent.py" ]; then
-    sudo cp "${SCRIPT_DIR}/../guest-agent/vjudge-agent.py" "${MOUNT_DIR}/usr/local/bin/vjudge-agent.py"
-    sudo chmod +x "${MOUNT_DIR}/usr/local/bin/vjudge-agent.py"
+if [ -f "${AGENT_BINARY}" ]; then
+    sudo cp "${AGENT_BINARY}" "${MOUNT_DIR}/usr/local/bin/vjudge-agent"
+    sudo chmod +x "${MOUNT_DIR}/usr/local/bin/vjudge-agent"
 fi
 
 # Install the init script
@@ -73,10 +101,12 @@ sudo mkdir -p "${MOUNT_DIR}/sandbox/meta"
 
 sudo umount "${MOUNT_DIR}"
 rmdir "${MOUNT_DIR}"
+MOUNT_DIR=""
 
 echo "==> Copying to ${ROOTFS_FILE}..."
 cp "${BUILD_EXT4}" "${ROOTFS_FILE}"
 rm -f "${BUILD_EXT4}"
+BUILD_EXT4=""
 
 echo "==> Built rootfs: ${ROOTFS_FILE} (${SIZE_MB}MB)"
 echo "==> Done."

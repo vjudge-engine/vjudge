@@ -92,6 +92,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.firecracker
+    # The Go guest agent is injected into each rootfs image by build-rootfs.sh.
+    # This worker image only carries host-side Firecracker orchestration.
     command: ["./scripts/workers"]
     volumes:
       - ./vjudge.conf:/vjudge.conf:ro
@@ -114,7 +116,7 @@ services:
       - MAX_VMS_PER_GROUP=5
     tmpfs:
       - /tmp/firecracker-vms:exec,size=512M,mode=1777
-      - /tmp/firecracker-snapshots:exec,size=4G,mode=1777
+      - /tmp/firecracker-snapshots:exec,size=6G,mode=1777
     <<: *default-logging
     restart: always
     depends_on:

@@ -1,5 +1,7 @@
 # Execution Flow: API to Firecracker MicroVM
 
+For a visual walkthrough, open [docs/firecracker-flow-animated.html](./firecracker-flow-animated.html) in a browser.
+
 This document outlines the step-by-step lifecycle of a code submission, from the initial API request to its secure execution inside a Firecracker MicroVM using the **snapshot/restore** architecture.
 
 ## System Architecture Diagram
@@ -14,14 +16,14 @@ sequenceDiagram
     participant Runner as Firecracker Runner (Ruby)
     participant FC as Firecracker Process
     participant VM as MicroVM (Guest OS)
-    participant Agent as Python Guest Agent
+    participant Agent as Go Guest Agent
 
     Note over Worker,Agent: ONE TIME — Warmup (per language group at startup)
     rect rgb(255, 245, 200)
         Worker->>Runner: create_snapshot("gcc")
         Runner->>FC: Spawn firecracker (cold boot)
         FC->>VM: Boot kernel + mount rootfs
-        VM->>Agent: /init → vjudge-agent.py (PID 1)
+        VM->>Agent: /init → /usr/local/bin/vjudge-agent (PID 1)
         Runner->>Agent: ping (via vsock CID=3:5000)
         Agent-->>Runner: {"status": "ok"}
         Runner->>FC: PATCH /vm {state: "Paused"}

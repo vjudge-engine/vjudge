@@ -15,7 +15,6 @@ docs/maintainers/
 judge0.conf
 vjudge.conf
 firecracker/
-!firecracker/guest-agent/vjudge-agent.py
 log/*
 scripts/dev/
 srv/

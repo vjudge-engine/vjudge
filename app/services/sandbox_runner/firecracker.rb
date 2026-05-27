@@ -15,7 +15,7 @@ require_relative "snapshot_cache"
 #   Host (worker container)                  Guest (MicroVM)
 #   ┌────────────────────┐                  ┌────────────────────┐
 #   │  FirecrackerRunner  │ ── vsock:5000 ──▶│  vjudge-agent      │
-#   │  (this file)        │                  │  (Python, PID1)    │
+#   │  (this file)        │                  │  (Go, PID1)        │
 #   │                     │ ◀── response ─── │                    │
 #   └────────────────────┘                  └────────────────────┘
 #
@@ -239,10 +239,10 @@ module SandboxRunner
         @guest_metadata.map { |k, v| "#{k}:#{v}" }.join("\n")
       )
 
-      # The guest agent runs the process via shell=True, so RLIMIT_CPU applies to
-      # the shell, not the child. When the CPU limit fires, the shell exits with
-      # a non-zero code (not SIGXCPU), so the agent returns status=RE. Reclassify
-      # it as TO when elapsed CPU time is close to the cpu_time_limit.
+      # The Go guest agent launches commands via `/bin/bash -lc` but ends the
+      # wrapper script with `exec`, so limits should apply to the target process.
+      # We still reclassify near-limit non-zero exits as TO to cover hard-limit
+      # SIGKILL cases where the kernel reports a generic failure.
       if meta[:status] == "RE"
         cpu_limit = submission.cpu_time_limit.to_f
         elapsed   = meta[:time].to_f
@@ -307,6 +307,9 @@ module SandboxRunner
 
         puts "[Snapshot] #{group_name}: done → disk: #{FC_SNAPSHOT_DISK_DIR}/#{group_name}"
         true
+      rescue => e
+        SNAPSHOT_CACHE.evict(group_name)
+        raise e
       end
     end
 
