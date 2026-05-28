@@ -64,6 +64,8 @@ docker run --rm \
     -e CGO_ENABLED=0 \
     -e GOOS=linux \
     -e GOARCH=amd64 \
+    -e HOME=/tmp \
+    -e GOCACHE=/tmp/go-build-cache \
     "golang:${AGENT_GO_IMAGE_TAG}" \
     /usr/local/go/bin/go build -o "/out/$(basename "${AGENT_BINARY}")" .
 

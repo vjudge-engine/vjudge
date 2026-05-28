@@ -166,7 +166,7 @@ docker compose exec server rails db:seed
 ## Key Rules
 
 1. **Every rootfs MUST include the guest agent binary** — `/usr/local/bin/vjudge-agent` is installed by `build-rootfs.sh` and started by `/init`.
-2. **`rootfs-all.ext4` is the safety net** — unmapped languages fall back to it. Without it they crash.
+2. **`rootfs-all.ext4` is the safety net** — unmapped languages fall back to it, but it should stay small. Split large runtime families into dedicated groups instead of growing `all` indefinitely.
 3. **Runtime paths must match `active.rb`** — verify against the rebuilt rootfs image or Dockerfile compatibility shims, not an old Judge0 compilers image:
    ```bash
     docker run --rm vjudge-rootfs-<group> /bin/sh -lc '<expected command> --version'

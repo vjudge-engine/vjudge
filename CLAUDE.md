@@ -29,11 +29,11 @@ Resque worker process
               └── HTTP PUT to callback_url (if set)
 ```
 
-**Language groups:** Languages are mapped to one of five rootfs groups (`gcc`, `python`, `node`, `jvm`, `all`). One snapshot is maintained per group; the `all` group covers everything not in the others.
+**Language groups:** Languages are mapped to dedicated rootfs groups (`gcc`, `beam`, `scripting`, `python`, `node`, `jvm`) plus the smaller fallback `all` group for anything not explicitly mapped.
 
 **Snapshot storage layers:**
 - Permanent disk: `/opt/firecracker/snapshots/{group}/` — `state.snap`, `memory.snap`, `rootfs.master.ext4`
-- Hot tmpfs cache: `/tmp/firecracker-snapshots/{group}/` — 4 GB tmpfs, TTL-evicted after `SNAPSHOT_CACHE_TTL` seconds (default 300)
+- Hot tmpfs cache: `/tmp/firecracker-snapshots/{group}/` — TTL-evicted tmpfs cache sized by `docker-compose.yml`; the large legacy `all` group was split so it no longer dominates the hot set
 - Per-VM rootfs: `/opt/firecracker/vm-rootfs/vm-{id}/rootfs.ext4` — on disk (not tmpfs) to avoid blowing the tmpfs budget
 
 ---

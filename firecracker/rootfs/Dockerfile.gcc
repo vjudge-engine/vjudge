@@ -22,12 +22,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # by db/languages/active.rb. The path stays stable even if the distro package
 # version underneath changes.
 RUN set -eux; \
+    test -x /usr/bin/x86_64-linux-gnu-ld.bfd; \
+    ln -sf /usr/bin/x86_64-linux-gnu-ld.bfd /usr/bin/ld.bfd; \
+    ln -sf /usr/bin/x86_64-linux-gnu-ld.bfd /usr/bin/ld; \
+    for gcc_libexec in /usr/lib/gcc/*/*; do \
+      [ -d "$gcc_libexec" ] || continue; \
+      ln -sf /usr/bin/x86_64-linux-gnu-ld.bfd "$gcc_libexec/ld"; \
+    done; \
+    /usr/bin/ld --version >/dev/null; \
     for gcc_dir in /usr/local/gcc-7.4.0 /usr/local/gcc-8.3.0 /usr/local/gcc-9.2.0; do \
       mkdir -p "$gcc_dir/bin" "$gcc_dir/lib64"; \
       ln -sf /usr/bin/gcc "$gcc_dir/bin/gcc"; \
       ln -sf /usr/bin/g++ "$gcc_dir/bin/g++"; \
       ln -sf /usr/bin/as "$gcc_dir/bin/as"; \
-      ln -sf /usr/bin/ld.bfd "$gcc_dir/bin/ld"; \
+      ln -sf /usr/bin/x86_64-linux-gnu-ld.bfd "$gcc_dir/bin/ld"; \
       ln -sfn /usr/lib/x86_64-linux-gnu "$gcc_dir/lib64"; \
     done; \
     ln -sf /usr/bin/gfortran /usr/local/gcc-9.2.0/bin/gfortran; \

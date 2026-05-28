@@ -157,6 +157,7 @@ func runCommand(command string, cpuTimeLimit float64, wallTimeLimit float64, max
 
 func buildShellScript(command string, cpuTimeLimit float64, maxFileSizeKB int64) string {
 	parts := []string{"set -e"}
+	parts = append(parts, `export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"`)
 
 	if cpuTimeLimit > 0 {
 		soft := int(cpuTimeLimit) + 1
@@ -173,7 +174,7 @@ func buildShellScript(command string, cpuTimeLimit float64, maxFileSizeKB int64)
 		parts = append(parts, fmt.Sprintf("ulimit -f %d", blocks))
 	}
 
-	parts = append(parts, "exec "+command)
+	parts = append(parts, command)
 	return strings.Join(parts, "; ")
 }
 

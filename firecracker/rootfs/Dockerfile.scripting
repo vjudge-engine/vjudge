@@ -1,0 +1,30 @@
+# Scripting rootfs — shell and lightweight interpreted runtimes.
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    coreutils \
+    ca-certificates \
+    curl \
+    unzip \
+    sqlite3 \
+    perl \
+    ruby \
+    php-cli \
+    lua5.3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    mkdir -p /usr/local/bash-5.0/bin; \
+    ln -sf /usr/bin/bash /usr/local/bash-5.0/bin/bash; \
+    mkdir -p /usr/local/ruby-2.7.0/bin; \
+    ln -sf /usr/bin/ruby /usr/local/ruby-2.7.0/bin/ruby; \
+    mkdir -p /usr/local/php-7.4.1/bin; \
+    ln -sf /usr/bin/php /usr/local/php-7.4.1/bin/php; \
+    mkdir -p /usr/local/lua-5.3.5; \
+    ln -sf /usr/bin/lua5.3 /usr/local/lua-5.3.5/lua53; \
+    ln -sf /usr/bin/luac5.3 /usr/local/lua-5.3.5/luac53
+
+RUN mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta

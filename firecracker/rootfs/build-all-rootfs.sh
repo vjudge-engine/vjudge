@@ -14,11 +14,13 @@ echo "  Building ALL Firecracker rootfs images"
 echo "============================================"
 
 "${SCRIPT_DIR}/build-rootfs.sh" base   512
+"${SCRIPT_DIR}/build-rootfs.sh" scripting 768
+"${SCRIPT_DIR}/build-rootfs.sh" beam   1024
 "${SCRIPT_DIR}/build-rootfs.sh" python 768
 "${SCRIPT_DIR}/build-rootfs.sh" node   768
 "${SCRIPT_DIR}/build-rootfs.sh" gcc    1024
 "${SCRIPT_DIR}/build-rootfs.sh" jvm    1536
-"${SCRIPT_DIR}/build-rootfs.sh" all    4096
+"${SCRIPT_DIR}/build-rootfs.sh" all    1536
 
 echo ""
 echo "============================================"

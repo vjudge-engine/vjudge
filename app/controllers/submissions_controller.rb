@@ -106,14 +106,18 @@ class SubmissionsController < ApplicationController
       if @wait
         begin
           IsolateRunner.perform_later(submission)
-          # Poll the DB until the worker finishes (status_id >= 3 means done)
+          # Poll the DB until the worker finishes (status_id >= 3 means done).
+          # Use unscoped pluck to skip the model's default ORDER BY created_at scope
+          # on the hot path — each loop avoids a planner sort.
+          submission_id = submission.id
           deadline = Time.now + Config::MAX_CPU_TIME_LIMIT + Config::MAX_WALL_TIME_LIMIT + 10
           loop do
-            submission.reload
-            break if submission.status_id >= 3
+            sid = Submission.unscoped.where(id: submission_id).pluck(:status_id).first
+            break if sid && sid >= 3
             break if Time.now > deadline
-            sleep 0.5
+            sleep 0.1
           end
+          submission.reload
           render json: submission, status: :created, base64_encoded: @base64_encoded, fields: @requested_fields
         rescue Encoding::UndefinedConversionError => e
           render_conversion_error(:created, submission.token)

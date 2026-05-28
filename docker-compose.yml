@@ -29,6 +29,8 @@
 #   │  │  TMPFS (hot cache, TTL = 5 min, per-group eviction)         │   │
 #   │  │  /tmp/firecracker-snapshots/ (tmpfs 4GB)                    │   │
 #   │  │  ├── gcc/     ← active groups loaded from disk              │   │
+#   │  │  ├── beam/    ← Elixir/Erlang snapshot family               │   │
+#   │  │  ├── scripting/ ← Bash/Lua/PHP/Ruby/SQL/Perl family         │   │
 #   │  │  └── python/  ← idle groups evicted after TTL               │   │
 #   │  │          │                                                   │   │
 #   │  │          │ flock-protected restore (~150ms, per group)       │   │
@@ -112,8 +114,19 @@ services:
       - FIRECRACKER_SNAPSHOT_DIR=/tmp/firecracker-snapshots
       - FIRECRACKER_SNAPSHOT_DISK_DIR=/opt/firecracker/snapshots
       - FIRECRACKER_VM_ROOTFS_DIR=/opt/firecracker/vm-rootfs
-      - SNAPSHOT_CACHE_TTL=300
-      - MAX_VMS_PER_GROUP=5
+      # Keep idle snapshots resident in tmpfs (6G fits all 7 groups). Avoids
+      # the 2-5s disk→tmpfs reload tax on the next request after a quiet period.
+      - SNAPSHOT_CACHE_TTL=3600
+      # Per-group concurrency cap. 24 lets a single hot language burst use
+      # most of the worker pool without starving others; with COUNT=28 the
+      # cap is effectively per-host = 28 anyway.
+      - MAX_VMS_PER_GROUP=24
+      # Resque worker poll interval — pickup latency for newly-arrived jobs.
+      # Default 5s adds painful tail; 0.5s costs ~60 Redis ops/s when idle.
+      - INTERVAL=0.5
+      # Resque worker process count. Workers are I/O-bound waiting on
+      # Firecracker IPC — 2/core is reasonable on a 14-core host.
+      - COUNT=28
     tmpfs:
       - /tmp/firecracker-vms:exec,size=512M,mode=1777
       - /tmp/firecracker-snapshots:exec,size=6G,mode=1777
