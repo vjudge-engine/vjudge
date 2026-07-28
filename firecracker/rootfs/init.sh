@@ -12,4 +12,4 @@ mount -t tmpfs tmpfs /tmp
 hostname vjudge-vm
 
 # Start the guest agent (listens on vsock CID=3, port=5000)
-exec /usr/local/python-2.7.17/bin/python2.7 /usr/local/bin/vjudge-agent.py
+exec /usr/local/bin/vjudge-agent

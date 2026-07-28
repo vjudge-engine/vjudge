@@ -15,7 +15,7 @@ require_relative "snapshot_cache"
 #   Host (worker container)                  Guest (MicroVM)
 #   ┌────────────────────┐                  ┌────────────────────┐
 #   │  FirecrackerRunner  │ ── vsock:5000 ──▶│  vjudge-agent      │
-#   │  (this file)        │                  │  (Python, PID1)    │
+#   │  (this file)        │                  │  (Go, PID1)        │
 #   │                     │ ◀── response ─── │                    │
 #   └────────────────────┘                  └────────────────────┘
 #
@@ -78,7 +78,9 @@ module SandboxRunner
 
     # Map language groups to rootfs images
     LANGUAGE_ROOTFS_MAP = {
-      "gcc"    => %w[45 48 49 50 52 53 54],
+      "gcc"    => %w[45 48 49 50 52 53 54 59],
+      "beam"   => %w[57 58],
+      "scripting" => %w[46 64 68 72 82 85],
       "python" => %w[70 71],
       "jvm"    => %w[62],
       "node"   => %w[63 74],
@@ -99,6 +101,10 @@ module SandboxRunner
       FileUtils.mkdir_p(@vm_rootfs_dir)
 
       @rootfs_group = resolve_rootfs_group
+
+      # Marker so the metrics reporter can tally live VMs per language group.
+      # Removed automatically when vm_workdir is torn down.
+      File.write(File.join(vm_workdir, "group"), @rootfs_group) rescue nil
 
       # Acquire a per-group concurrency slot (flock-based, cross-process safe).
       # Blocks if all MAX_VMS_PER_GROUP slots for this group are taken.
@@ -165,6 +171,12 @@ module SandboxRunner
         compiler_options = submission.compiler_options.to_s.strip
                             .encode("UTF-8", invalid: :replace)
                             .gsub(/[$&;<>|`]/, "")
+        if submission.language.id.to_s == "67" && !compiler_options.include?("-FD")
+          compiler_options = [compiler_options, "-FD/usr/bin"].reject(&:empty?).join(" ")
+        end
+        if submission.language.id.to_s == "74" && !compiler_options.include?("--skipLibCheck")
+          compiler_options = [compiler_options, "--skipLibCheck"].reject(&:empty?).join(" ")
+        end
         compile_cmd = submission.language.compile_cmd % compiler_options
       end
 
@@ -206,6 +218,11 @@ module SandboxRunner
                   "#{submission.language.run_cmd} #{command_line_arguments}"
                 end
 
+      effective_max_file_size = submission.max_file_size
+      if submission.language.id.to_s == "58"
+        effective_max_file_size = [effective_max_file_size.to_i, 4096].max
+      end
+
       result = send_to_agent("run", {
         command: run_cmd,
         cpu_time_limit: submission.cpu_time_limit,
@@ -213,7 +230,7 @@ module SandboxRunner
         wall_time_limit: submission.wall_time_limit,
         memory_limit: submission.memory_limit,
         stack_limit: submission.stack_limit,
-        max_file_size: submission.max_file_size,
+        max_file_size: effective_max_file_size,
         max_processes: submission.max_processes_and_or_threads,
         enable_network: submission.enable_network,
         redirect_stderr_to_stdout: submission.redirect_stderr_to_stdout
@@ -239,10 +256,10 @@ module SandboxRunner
         @guest_metadata.map { |k, v| "#{k}:#{v}" }.join("\n")
       )
 
-      # The guest agent runs the process via shell=True, so RLIMIT_CPU applies to
-      # the shell, not the child. When the CPU limit fires, the shell exits with
-      # a non-zero code (not SIGXCPU), so the agent returns status=RE. Reclassify
-      # it as TO when elapsed CPU time is close to the cpu_time_limit.
+      # The Go guest agent launches commands via `/bin/bash -lc` but ends the
+      # wrapper script with `exec`, so limits should apply to the target process.
+      # We still reclassify near-limit non-zero exits as TO to cover hard-limit
+      # SIGKILL cases where the kernel reports a generic failure.
       if meta[:status] == "RE"
         cpu_limit = submission.cpu_time_limit.to_f
         elapsed   = meta[:time].to_f
@@ -307,6 +324,9 @@ module SandboxRunner
 
         puts "[Snapshot] #{group_name}: done → disk: #{FC_SNAPSHOT_DISK_DIR}/#{group_name}"
         true
+      rescue => e
+        SNAPSHOT_CACHE.evict(group_name)
+        raise e
       end
     end
 

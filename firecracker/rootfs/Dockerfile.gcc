@@ -1,7 +1,5 @@
 # GCC rootfs — C/C++ compilation and execution.
 # Supports languages: C (GCC 7/8/9/10/11/12), C++ (GCC 7/8/9/10/11/12), Assembly (NASM)
-FROM judge0/compilers:1.4.0 AS compilers
-
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -14,25 +12,69 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     libc6-dev \
     binutils \
+    gcc \
+    g++ \
+    gfortran \
+    nasm \
     && rm -rf /var/lib/apt/lists/*
 
-# Python 2.7 is required by the guest agent (vjudge-agent.py)
-COPY --from=compilers /usr/local/python-2.7.17 /usr/local/python-2.7.17
-
-# Copy GCC toolchains from the judge0 compilers image
-COPY --from=compilers /usr/local/gcc-7.4.0  /usr/local/gcc-7.4.0
-COPY --from=compilers /usr/local/gcc-8.3.0  /usr/local/gcc-8.3.0
-COPY --from=compilers /usr/local/gcc-9.2.0  /usr/local/gcc-9.2.0
-COPY --from=compilers /usr/local/nasm-2.14.02 /usr/local/nasm-2.14.02
-
-# Copy binutils (as, ld) into GCC bin + libexec dirs so collect2 can find them.
-# collect2 searches COMPILER_PATH (libexec/gcc/<target>/<ver>/) not bin/.
-RUN for gcc_dir in /usr/local/gcc-*/; do \
-      cp /usr/bin/x86_64-linux-gnu-as "$gcc_dir/bin/as"; \
-      cp /usr/bin/x86_64-linux-gnu-ld.bfd "$gcc_dir/bin/ld"; \
-      for libexec_dir in "$gcc_dir"/libexec/gcc/*/*/; do \
-        [ -d "$libexec_dir" ] && cp /usr/bin/x86_64-linux-gnu-ld.bfd "$libexec_dir/ld"; \
-      done; \
-    done
+# Install system GCC toolchains behind the legacy Judge0-style paths expected
+# by db/languages/active.rb. The path stays stable even if the distro package
+# version underneath changes.
+RUN set -eux; \
+    test -x /usr/bin/x86_64-linux-gnu-ld.bfd; \
+    ln -sf /usr/bin/x86_64-linux-gnu-ld.bfd /usr/bin/ld.bfd; \
+    ln -sf /usr/bin/x86_64-linux-gnu-ld.bfd /usr/bin/ld; \
+    for gcc_libexec in /usr/lib/gcc/*/*; do \
+      [ -d "$gcc_libexec" ] || continue; \
+      ln -sf /usr/bin/x86_64-linux-gnu-ld.bfd "$gcc_libexec/ld"; \
+    done; \
+    /usr/bin/ld --version >/dev/null; \
+    for gcc_dir in /usr/local/gcc-7.4.0 /usr/local/gcc-8.3.0 /usr/local/gcc-9.2.0; do \
+      mkdir -p "$gcc_dir/bin" "$gcc_dir/lib64"; \
+      ln -sf /usr/bin/gcc "$gcc_dir/bin/gcc"; \
+      ln -sf /usr/bin/g++ "$gcc_dir/bin/g++"; \
+      ln -sf /usr/bin/as "$gcc_dir/bin/as"; \
+      ln -sf /usr/bin/x86_64-linux-gnu-ld.bfd "$gcc_dir/bin/ld"; \
+      ln -sfn /usr/lib/x86_64-linux-gnu "$gcc_dir/lib64"; \
+    done; \
+    ln -sf /usr/bin/gfortran /usr/local/gcc-9.2.0/bin/gfortran; \
+    mkdir -p /usr/local/nasm-2.14.02/bin; \
+    ln -sf /usr/bin/nasm /usr/local/nasm-2.14.02/bin/nasm; \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'set -eu' \
+      '' \
+      'format="elf64"' \
+      'extra_args=""' \
+      'input=""' \
+      '' \
+      'while [ "$#" -gt 0 ]; do' \
+      '  case "$1" in' \
+      '    -f)' \
+      '      format="$2"' \
+      '      shift 2' \
+      '      ;;' \
+      '    *.asm)' \
+      '      input="$1"' \
+      '      shift' \
+      '      ;;' \
+      '    *)' \
+      '      extra_args="$extra_args $1"' \
+      '      shift' \
+      '      ;;' \
+      '  esac' \
+      'done' \
+      '' \
+      'if [ -z "$input" ]; then' \
+      '  echo "nasmld: missing input .asm file" >&2' \
+      '  exit 1' \
+      'fi' \
+      '' \
+      'object_file="${input%.asm}.o"' \
+      'nasm -f "$format" $extra_args "$input" -o "$object_file"' \
+      'ld -o a.out "$object_file"' \
+      >/usr/local/nasm-2.14.02/bin/nasmld; \
+    chmod +x /usr/local/nasm-2.14.02/bin/nasmld
 
 RUN mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta

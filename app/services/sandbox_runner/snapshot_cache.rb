@@ -79,9 +79,10 @@ module SandboxRunner
         return cache_path if cached?(group)   # re-check: another process may have loaded it
 
         if on_disk?(group)
-          load_to_cache(group)
-          start_evictor
-          return cache_path
+          if load_to_cache(group)
+            start_evictor
+            return cache_path
+          end
         end
       end
 
@@ -200,11 +201,16 @@ module SandboxRunner
       SNAPSHOT_FILES.each do |f|
         src = File.join(src_dir, f)
         dst = File.join(dst_dir, f)
-        system("cp", "--reflink=auto", src, dst)
+        unless system("cp", "--reflink=auto", src, dst)
+          FileUtils.rm_rf(dst_dir)
+          warn "[SnapshotCache] Failed to load #{group} into cache; falling back without tmpfs cache"
+          return false
+        end
       end
 
       touch(group)
       puts "[SnapshotCache] Loaded #{group} from disk to cache"
+      true
     end
   end
 end

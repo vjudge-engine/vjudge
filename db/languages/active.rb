@@ -43,7 +43,7 @@
     name: "C (GCC 7.4.0)",
     is_archived: false,
     source_file: "main.c",
-    compile_cmd: "/usr/local/gcc-7.4.0/bin/gcc %s main.c",
+    compile_cmd: "/usr/local/gcc-7.4.0/bin/gcc -B/usr/bin %s main.c",
     run_cmd: "./a.out"
   },
   {
@@ -51,7 +51,7 @@
     name: "C (GCC 8.3.0)",
     is_archived: false,
     source_file: "main.c",
-    compile_cmd: "/usr/local/gcc-8.3.0/bin/gcc %s main.c",
+    compile_cmd: "/usr/local/gcc-8.3.0/bin/gcc -B/usr/bin %s main.c",
     run_cmd: "./a.out"
   },
   {
@@ -59,7 +59,7 @@
     name: "C (GCC 9.2.0)",
     is_archived: false,
     source_file: "main.c",
-    compile_cmd: "/usr/local/gcc-9.2.0/bin/gcc %s main.c",
+    compile_cmd: "/usr/local/gcc-9.2.0/bin/gcc -B/usr/bin %s main.c",
     run_cmd: "./a.out"
   },
   {
@@ -75,31 +75,31 @@
     name: "C++ (GCC 7.4.0)",
     is_archived: false,
     source_file: "main.cpp",
-    compile_cmd: "/usr/local/gcc-7.4.0/bin/g++ %s main.cpp",
-    run_cmd: "LD_LIBRARY_PATH=/usr/local/gcc-7.4.0/lib64 ./a.out"
+    compile_cmd: "/usr/local/gcc-7.4.0/bin/g++ -B/usr/bin %s main.cpp",
+    run_cmd: "env LD_LIBRARY_PATH=/usr/local/gcc-7.4.0/lib64 ./a.out"
   },
   {
     id: 53,
     name: "C++ (GCC 8.3.0)",
     is_archived: false,
     source_file: "main.cpp",
-    compile_cmd: "/usr/local/gcc-8.3.0/bin/g++ %s main.cpp",
-    run_cmd: "LD_LIBRARY_PATH=/usr/local/gcc-8.3.0/lib64 ./a.out"
+    compile_cmd: "/usr/local/gcc-8.3.0/bin/g++ -B/usr/bin %s main.cpp",
+    run_cmd: "env LD_LIBRARY_PATH=/usr/local/gcc-8.3.0/lib64 ./a.out"
   },
   {
     id: 54,
     name: "C++ (GCC 9.2.0)",
     is_archived: false,
     source_file: "main.cpp",
-    compile_cmd: "/usr/local/gcc-9.2.0/bin/g++ %s main.cpp",
-    run_cmd: "LD_LIBRARY_PATH=/usr/local/gcc-9.2.0/lib64 ./a.out"
+    compile_cmd: "/usr/local/gcc-9.2.0/bin/g++ -B/usr/bin %s main.cpp",
+    run_cmd: "env LD_LIBRARY_PATH=/usr/local/gcc-9.2.0/lib64 ./a.out"
   },
   {
     id: 55,
     name: "Common Lisp (SBCL 2.0.0)",
     is_archived: false,
     source_file: "script.lisp",
-    run_cmd: "SBCL_HOME=/usr/local/sbcl-2.0.0/lib/sbcl /usr/local/sbcl-2.0.0/bin/sbcl --script script.lisp"
+    run_cmd: "env SBCL_HOME=/usr/local/sbcl-2.0.0/lib/sbcl /usr/local/sbcl-2.0.0/bin/sbcl --script script.lisp"
   },
   {
     id: 56,
@@ -128,15 +128,15 @@
     name: "Fortran (GFortran 9.2.0)",
     is_archived: false,
     source_file: "main.f90",
-    compile_cmd: "/usr/local/gcc-9.2.0/bin/gfortran %s main.f90",
-    run_cmd: "LD_LIBRARY_PATH=/usr/local/gcc-9.2.0/lib64 ./a.out"
+    compile_cmd: "/usr/local/gcc-9.2.0/bin/gfortran -B/usr/bin %s main.f90",
+    run_cmd: "env LD_LIBRARY_PATH=/usr/local/gcc-9.2.0/lib64 ./a.out"
   },
   {
     id: 60,
     name: "Go (1.13.5)",
     is_archived: false,
     source_file: "main.go",
-    compile_cmd: "GOCACHE=/tmp/.cache/go-build /usr/local/go-1.13.5/bin/go build %s main.go",
+    compile_cmd: "env GOCACHE=/tmp/.cache/go-build /usr/local/go-1.13.5/bin/go build %s main.go",
     run_cmd: "./main"
   },
   {
@@ -190,7 +190,7 @@
     name: "Pascal (FPC 3.0.4)",
     is_archived: false,
     source_file: "main.pas",
-    compile_cmd: "/usr/local/fpc-3.0.4/bin/fpc %s main.pas",
+    compile_cmd: "/usr/local/fpc-3.0.4/bin/fpc -FD/usr/bin %s main.pas",
     run_cmd: "./main"
   },
   {
@@ -205,7 +205,7 @@
     name: "Prolog (GNU Prolog 1.4.5)",
     is_archived: false,
     source_file: "main.pro",
-    compile_cmd: "PATH=\"/usr/local/gprolog-1.4.5/gprolog-1.4.5/bin:$PATH\" /usr/local/gprolog-1.4.5/gprolog-1.4.5/bin/gplc --no-top-level %s main.pro",
+    compile_cmd: "env PATH=/usr/local/gprolog-1.4.5/gprolog-1.4.5/bin:$PATH /usr/local/gprolog-1.4.5/gprolog-1.4.5/bin/gplc --no-top-level %s main.pro",
     run_cmd: "./main"
   },
   {
@@ -242,7 +242,7 @@
     name: "TypeScript (3.7.4)",
     is_archived: false,
     source_file: "script.ts",
-    compile_cmd: "/usr/bin/tsc %s script.ts",
+    compile_cmd: "/usr/local/node-12.14.0/bin/node /usr/local/node-12.14.0/lib/node_modules/typescript/bin/tsc --skipLibCheck %s script.ts",
     run_cmd: "/usr/local/node-12.14.0/bin/node script.js"
   },
   {
@@ -266,8 +266,8 @@
     name: "COBOL (GnuCOBOL 2.2)",
     is_archived: false,
     source_file: "main.cob",
-    compile_cmd: "/usr/local/gnucobol-2.2/bin/cobc -free -x %s main.cob",
-    run_cmd: "LD_LIBRARY_PATH=/usr/local/gnucobol-2.2/lib ./main"
+    compile_cmd: "env PATH=/usr/bin:/bin:$PATH /usr/local/gnucobol-2.2/bin/cobc -free -x %s main.cob",
+    run_cmd: "env LD_LIBRARY_PATH=/usr/local/gnucobol-2.2/lib ./main"
   },
   {
     id: 78,

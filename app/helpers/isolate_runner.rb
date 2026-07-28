@@ -1,9 +1,9 @@
 module IsolateRunner
   MAX_WAIT_TIME_S = 600
 
-  INITIAL_WAIT_TIME_S = 2
-  NEXT_WAIT_TIME_S = 1
-  WAIT_TIME_FACTOR_S = 0.5
+  INITIAL_WAIT_TIME_S = 0.5
+  NEXT_WAIT_TIME_S = 0.2
+  WAIT_TIME_FACTOR_S = 0.2
 
   WAITING_STATUSES = [Status.queue.id, Status.process.id, nil]
 

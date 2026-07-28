@@ -315,7 +315,7 @@ project/
 |---------|-------|-----|
 | `KVM error: Permission denied` | `/dev/kvm` not accessible | Ensure `docker-entrypoint-firecracker.sh` runs `chmod 666 /dev/kvm` |
 | `probe of virtio0 failed -22` | Wrong kernel (quickstart vs CI) | Use CI kernel from `spec.ccfc.min` S3 bucket |
-| `Guest agent did not start in time` | Agent not responding on vsock | Check rootfs has `/init` → `vjudge-agent.py`, verify kernel has vsock support |
+| `Guest agent did not start in time` | Agent not responding on vsock | Check rootfs has `/init` → `/usr/local/bin/vjudge-agent`, verify kernel has vsock support |
 | `syntax error near unexpected token` | CRLF line endings in scripts | Convert to LF: remove `\r\n`, replace with `\n` |
 | `db:create` fails | Config not loaded | Verify `vjudge.conf` mounted at `/judge0.conf` AND `load-config` mounted |
 | `Puma: can't convert nil into Integer` | `RAILS_MAX_THREADS` is nil | Config not sourced — check `load-config` and config mount paths |

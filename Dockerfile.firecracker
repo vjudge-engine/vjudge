@@ -42,9 +42,8 @@ COPY docker-entrypoint-firecracker.sh /api/docker-entrypoint-firecracker.sh
 RUN sed -i 's/\r$//' /api/docker-entrypoint-firecracker.sh && \
     chmod +x /api/docker-entrypoint-firecracker.sh
 
-# Guest agent — baked into rootfs images by build-rootfs.sh, but also kept
-# here so docker-compose can volume-mount it for live edits during dev.
-COPY firecracker/guest-agent/vjudge-agent.py    /usr/local/bin/vjudge-agent.py
+# The guest agent is baked into each rootfs image by build-rootfs.sh.
+# The worker image only needs host-side Firecracker tooling.
 
 USER judge0
 

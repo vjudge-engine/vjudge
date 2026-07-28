@@ -1,7 +1,5 @@
 # Node.js rootfs — JavaScript and TypeScript execution.
 # Supports languages: JavaScript (Node.js 12.14.0), TypeScript (3.7.4)
-FROM judge0/compilers:1.4.0 AS compilers
-
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -11,17 +9,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     coreutils \
     ca-certificates \
     curl \
+    xz-utils \
     unzip \
     && rm -rf /var/lib/apt/lists/*
 
-# Python 2.7 is required by the guest agent (vjudge-agent.py)
-COPY --from=compilers /usr/local/python-2.7.17 /usr/local/python-2.7.17
-
-# Copy Node.js runtime from the judge0 compilers image
-COPY --from=compilers /usr/local/node-12.14.0 /usr/local/node-12.14.0
-
-# TypeScript compiler (tsc) — installed globally via npm in base image
-COPY --from=compilers /usr/bin/tsc /usr/bin/tsc
-COPY --from=compilers /usr/lib/node_modules/typescript /usr/lib/node_modules/typescript
+RUN curl -fsSL https://nodejs.org/dist/v12.14.0/node-v12.14.0-linux-x64.tar.xz -o /tmp/node.tar.xz \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local \
+    && mv /usr/local/node-v12.14.0-linux-x64 /usr/local/node-12.14.0 \
+    && ln -sf /usr/local/node-12.14.0/bin/node /usr/local/bin/node \
+    && ln -sf /usr/local/node-12.14.0/bin/npm /usr/local/bin/npm \
+    && /usr/local/node-12.14.0/bin/npm install -g --unsafe-perm --prefix /usr/local/node-12.14.0 typescript@3.7.4 \
+    && mkdir -p /usr/lib/node_modules \
+    && ln -sfn /usr/local/node-12.14.0/lib/node_modules/typescript /usr/lib/node_modules/typescript \
+    && ln -sf /usr/local/node-12.14.0/lib/node_modules/typescript/bin/tsc /usr/bin/tsc \
+    && rm -f /tmp/node.tar.xz
 
 RUN mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta

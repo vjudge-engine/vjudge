@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VJudge Firecracker — Live Machine Simulator</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --bg-2: #0f1730;
+      --panel: #131c38;
+      --panel-2: #1a2547;
+      --line: rgba(255, 255, 255, 0.08);
+      --text: #e6ecff;
+      --muted: #8d99c2;
+      --accent: #5eead4;
+      --accent-2: #fbbf24;
+      --accent-3: #f472b6;
+      --danger: #ef4444;
+      --ok: #22c55e;
+
+      --g-gcc: #60a5fa;
+      --g-python: #fbbf24;
+      --g-node: #22c55e;
+      --g-jvm: #f472b6;
+      --g-all: #a78bfa;
+
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(1200px 600px at 10% -10%, rgba(94, 234, 212, 0.08), transparent 60%),
+        radial-gradient(1000px 600px at 110% 10%, rgba(244, 114, 182, 0.08), transparent 60%),
+        linear-gradient(180deg, #0b1020 0%, #070b1a 100%);
+      min-height: 100vh;
+    }
+
+    .page {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 24px 24px 64px;
+    }
+
+    header.hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 20px;
+    }
+
+    .title { font-size: 22px; font-weight: 700; letter-spacing: 0.2px; }
+    .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; }
+
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(160px, 1fr));
+      gap: 14px;
+      padding: 14px 18px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      margin-bottom: 18px;
+    }
+
+    .ctrl label {
+      display: block;
+      font-size: 11px;
+      letter-spacing: 1.4px;
+      color: var(--muted);
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+    .ctrl .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .ctrl input[type=range] {
+      flex: 1;
+      accent-color: var(--accent);
+    }
+    .ctrl .val {
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      min-width: 54px;
+      text-align: right;
+      color: var(--accent);
+    }
+    .ctrl button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 14px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .ctrl button:hover { background: #233168; }
+    .ctrl.btnrow { display: flex; align-items: end; gap: 10px; }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .stat {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .stat .k { font-size: 10px; letter-spacing: 1.4px; color: var(--muted); text-transform: uppercase; }
+    .stat .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 4px; }
+    .stat.small .v { font-size: 18px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 280px 1fr 380px;
+      gap: 16px;
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 14px;
+      min-height: 240px;
+    }
+    .panel h3 {
+      margin: 0 0 10px;
+      font-size: 12px;
+      letter-spacing: 1.6px;
+      text-transform: uppercase;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill {
+      font-size: 10px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      color: var(--muted);
+      font-weight: 600;
+      letter-spacing: 0.8px;
+    }
+
+    /* ---------- API + Queue column ---------- */
+    .api-pulse {
+      height: 80px;
+      border-radius: 10px;
+      background:
+        linear-gradient(135deg, rgba(94, 234, 212, 0.12), rgba(94, 234, 212, 0.02));
+      border: 1px solid rgba(94, 234, 212, 0.25);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      letter-spacing: 1px;
+      color: var(--accent);
+    }
+    .api-pulse .ring {
+      position: absolute;
+      width: 30px; height: 30px;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      opacity: 0;
+      animation: pulse 1.2s ease-out infinite;
+    }
+    @keyframes pulse {
+      0% { transform: scale(0.4); opacity: 0.8; }
+      100% { transform: scale(2.6); opacity: 0; }
+    }
+
+    .queue {
+      margin-top: 12px;
+      border: 1px dashed var(--line);
+      border-radius: 10px;
+      padding: 8px;
+      min-height: 360px;
+      max-height: 480px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column-reverse;
+      gap: 4px;
+      position: relative;
+    }
+    .queue::before {
+      content: 'REDIS QUEUE (FIFO)';
+      position: absolute;
+      top: 6px; right: 8px;
+      font-size: 9px;
+      color: var(--muted);
+      letter-spacing: 1.5px;
+    }
+    .qitem {
+      height: 22px;
+      border-radius: 6px;
+      padding: 0 8px;
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: #0b1020;
+      font-weight: 700;
+      animation: slideIn 220ms ease-out;
+    }
+    @keyframes slideIn {
+      from { transform: translateX(-20px); opacity: 0; }
+      to { transform: translateX(0); opacity: 1; }
+    }
+
+    /* ---------- Machine center column ---------- */
+    .machine {
+      background:
+        repeating-linear-gradient(45deg, rgba(255,255,255,0.015) 0 10px, transparent 10px 20px),
+        var(--panel);
+    }
+    .vm-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+      gap: 8px;
+      min-height: 180px;
+    }
+    .vm {
+      background: var(--panel-2);
+      border-radius: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      font-size: 11px;
+      position: relative;
+      overflow: hidden;
+      animation: vmIn 200ms ease-out;
+    }
+    @keyframes vmIn {
+      from { transform: scale(0.85); opacity: 0; }
+      to { transform: scale(1); opacity: 1; }
+    }
+    .vm .vh {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 6px;
+    }
+    .vm .name { font-weight: 700; }
+    .vm .lang {
+      font-size: 9px; padding: 1px 6px; border-radius: 6px;
+      color: #0b1020; font-weight: 800;
+    }
+    .vm .phase { font-size: 10px; color: var(--muted); letter-spacing: 0.8px; }
+    .vm .bar {
+      height: 4px; margin-top: 6px; background: rgba(255,255,255,0.06); border-radius: 4px; overflow: hidden;
+    }
+    .vm .bar > i {
+      display: block; height: 100%;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transition: width 100ms linear;
+    }
+    .vm.done { opacity: 0.5; }
+    .vm.failed .bar > i { background: var(--danger); }
+
+    .lane {
+      margin-top: 14px;
+    }
+    .lane h4 {
+      font-size: 10px;
+      letter-spacing: 1.4px;
+      color: var(--muted);
+      text-transform: uppercase;
+      margin: 0 0 6px;
+    }
+    .snapshots {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+    .snap {
+      padding: 8px;
+      border-radius: 8px;
+      background: var(--panel-2);
+      border: 1px solid var(--line);
+      text-align: center;
+      font-size: 11px;
+      position: relative;
+    }
+    .snap .nm { font-weight: 700; }
+    .snap .meta { color: var(--muted); font-size: 10px; margin-top: 2px; }
+    .snap.hot { box-shadow: 0 0 0 1px var(--accent-2) inset; }
+    .snap.cold { opacity: 0.55; }
+    .snap .dot {
+      width: 6px; height: 6px; border-radius: 50%; display: inline-block; margin-right: 4px;
+      background: var(--muted);
+    }
+    .snap.hot .dot { background: var(--accent-2); box-shadow: 0 0 6px var(--accent-2); }
+
+    /* ---------- Resources column ---------- */
+    .res-block { margin-bottom: 16px; }
+    .res-header {
+      display: flex; justify-content: space-between; align-items: baseline;
+      margin-bottom: 6px;
+      font-size: 11px; color: var(--muted); letter-spacing: 1.2px;
+    }
+    .res-header b { color: var(--text); font-weight: 700; }
+
+    .cores {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      gap: 6px;
+    }
+    .core {
+      aspect-ratio: 1.4;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--line);
+      position: relative;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 9px; color: var(--muted);
+      transition: background 120ms, border-color 120ms;
+    }
+    .core.busy {
+      color: #0b1020;
+      font-weight: 800;
+      border-color: transparent;
+    }
+
+    .ram {
+      display: grid;
+      grid-template-columns: repeat(16, 1fr);
+      gap: 3px;
+    }
+    .cell {
+      aspect-ratio: 1;
+      border-radius: 3px;
+      background: var(--panel-2);
+      border: 1px solid var(--line);
+      transition: background 100ms;
+    }
+
+    .legend {
+      display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px;
+    }
+    .legend span {
+      font-size: 10px; padding: 3px 8px; border-radius: 999px;
+      color: #0b1020; font-weight: 800; letter-spacing: 0.5px;
+    }
+
+    .completed-strip {
+      margin-top: 18px;
+      padding: 12px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      display: flex; gap: 6px; align-items: center;
+      overflow-x: auto;
+    }
+    .completed-strip h3 {
+      margin: 0 14px 0 0;
+      font-size: 11px;
+      letter-spacing: 1.4px;
+      color: var(--muted);
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .result {
+      flex: 0 0 auto;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #0b1020;
+      animation: resIn 250ms ease-out;
+    }
+    .result.err { background: var(--danger) !important; color: white; }
+    @keyframes resIn { from { transform: translateY(-8px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+    .footer {
+      margin-top: 22px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.6;
+      padding: 14px 18px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    .footer b { color: var(--text); }
+
+    @media (max-width: 1100px) {
+      .grid { grid-template-columns: 1fr; }
+      .stats { grid-template-columns: repeat(3, 1fr); }
+      .controls { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <div>
+        <div class="title">VJudge × Firecracker — Live Machine Simulator</div>
+        <div class="subtitle">Drag the sliders to push API traffic through the queue and watch microVMs allocate real CPU cores and RAM blocks.</div>
+      </div>
+    </header>
+
+    <div class="controls">
+      <div class="ctrl">
+        <label>Incoming traffic (req/s)</label>
+        <div class="row">
+          <input id="rate" type="range" min="0" max="40" value="6" step="1">
+          <span id="rateVal" class="val">6</span>
+        </div>
+      </div>
+      <div class="ctrl">
+        <label>Max concurrent VMs (per group)</label>
+        <div class="row">
+          <input id="maxvm" type="range" min="1" max="10" value="4" step="1">
+          <span id="maxvmVal" class="val">4</span>
+        </div>
+      </div>
+      <div class="ctrl">
+        <label>Avg workload time (ms)</label>
+        <div class="row">
+          <input id="work" type="range" min="200" max="3000" value="800" step="50">
+          <span id="workVal" class="val">800</span>
+        </div>
+      </div>
+      <div class="ctrl">
+        <label>Animation speed</label>
+        <div class="row">
+          <input id="speed" type="range" min="1" max="40" value="10" step="1">
+          <span id="speedVal" class="val">1.0x</span>
+        </div>
+      </div>
+      <div class="ctrl btnrow">
+        <button id="burst">Burst x20</button>
+        <button id="reset">Reset</button>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="k">Submitted</div><div class="v" id="sSubmitted">0</div></div>
+      <div class="stat"><div class="k">In queue</div><div class="v" id="sQueued">0</div></div>
+      <div class="stat"><div class="k">Running VMs</div><div class="v" id="sRunning">0</div></div>
+      <div class="stat"><div class="k">Completed</div><div class="v" id="sDone">0</div></div>
+      <div class="stat small"><div class="k">CPU usage</div><div class="v" id="sCpu">0 / 16</div></div>
+      <div class="stat small"><div class="k">RAM usage</div><div class="v" id="sRam">0 / 16 GB</div></div>
+    </div>
+
+    <div class="grid">
+      <!-- LEFT: API + queue -->
+      <div class="panel">
+        <h3>API <span class="pill">POST /submissions</span></h3>
+        <div class="api-pulse">
+          <span class="ring"></span><span class="ring" style="animation-delay:.4s"></span><span class="ring" style="animation-delay:.8s"></span>
+          PUMA :2358
+        </div>
+        <div class="queue" id="queue"></div>
+        <div class="legend" id="legend"></div>
+      </div>
+
+      <!-- CENTER: machine -->
+      <div class="panel machine">
+        <h3>Worker host <span class="pill">Resque → SandboxJob → Firecracker</span></h3>
+        <div class="vm-grid" id="vms"></div>
+
+        <div class="lane">
+          <h4>Snapshot cache (tmpfs / disk)</h4>
+          <div class="snapshots" id="snaps"></div>
+        </div>
+      </div>
+
+      <!-- RIGHT: resources -->
+      <div class="panel">
+        <h3>Hardware</h3>
+
+        <div class="res-block">
+          <div class="res-header">CPU CORES <b><span id="coresUsed">0</span> / 16</b></div>
+          <div class="cores" id="cores"></div>
+        </div>
+
+        <div class="res-block">
+          <div class="res-header">RAM <b><span id="ramUsed">0</span> / 128 blocks (16 GB)</b></div>
+          <div class="ram" id="ram"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="completed-strip">
+      <h3>Recent results →</h3>
+      <div id="results" style="display:flex; gap:6px;"></div>
+    </div>
+
+    <div class="footer">
+      <b>Lifecycle of one request:</b>
+      API enqueues the submission into Redis →
+      a Resque worker pops it →
+      the SandboxJob picks the language <i>group</i> (gcc / python / node / jvm / all) →
+      <b>restore snapshot</b> from tmpfs (~150 ms) which claims 1 CPU core and N RAM blocks →
+      <b>stage</b> source files over vsock →
+      <b>compile</b> (skipped for interpreted langs) →
+      <b>run</b> with stdin →
+      collect stdout/stderr/exit, free CPU + RAM, write result.
+      The <i>traffic</i> slider drives request arrivals; the <i>max VMs</i> slider caps concurrency so excess load piles up in the Redis queue.
+    </div>
+  </div>
+
+  <script>
+    // ---------- Config ----------
+    const GROUPS = [
+      { id: 'gcc',    color: getComputedStyle(document.documentElement).getPropertyValue('--g-gcc').trim(),    cores: 1, ram: 3, langs: ['c', 'cpp', 'asm'], compile: 600 },
+      { id: 'python', color: getComputedStyle(document.documentElement).getPropertyValue('--g-python').trim(), cores: 1, ram: 4, langs: ['py3', 'py2'],     compile: 0   },
+      { id: 'node',   color: getComputedStyle(document.documentElement).getPropertyValue('--g-node').trim(),   cores: 1, ram: 4, langs: ['js', 'ts'],       compile: 0   },
+      { id: 'jvm',    color: getComputedStyle(document.documentElement).getPropertyValue('--g-jvm').trim(),    cores: 1, ram: 8, langs: ['java'],           compile: 900 },
+      { id: 'all',    color: getComputedStyle(document.documentElement).getPropertyValue('--g-all').trim(),    cores: 1, ram: 5, langs: ['rb','go','rs','hs'], compile: 400 },
+    ];
+    const TOTAL_CORES = 16;
+    const TOTAL_RAM   = 128;       // 128 blocks of 128MB ≈ 16 GB
+    const TICK_MS     = 100;
+
+    // Phase durations (ms) — restore is the snapshot win
+    const PHASE = {
+      restore: 150,
+      stage:   80,
+      run:     800, // overridden by slider
+      teardown:60,
+    };
+
+    // ---------- State ----------
+    const state = {
+      rate: 6,
+      maxPerGroup: 4,
+      workMs: 800,
+      tick: 0,
+      submitted: 0,
+      done: 0,
+      queue: [],          // { id, group, lang }
+      vms: [],            // { id, group, lang, phase, started, duration, cores, ram, coreIdx[], ramIdx[], failed }
+      cores: new Array(TOTAL_CORES).fill(null),   // null or vmId
+      ram: new Array(TOTAL_RAM).fill(null),
+      snapHot: { gcc: true, python: true, node: true, jvm: true, all: true },
+      snapLastUsed: { gcc: 0, python: 0, node: 0, jvm: 0, all: 0 },
+      nextId: 1,
+    };
+
+    // ---------- DOM ----------
+    const els = {
+      rate: document.getElementById('rate'),
+      rateVal: document.getElementById('rateVal'),
+      maxvm: document.getElementById('maxvm'),
+      maxvmVal: document.getElementById('maxvmVal'),
+      work: document.getElementById('work'),
+      workVal: document.getElementById('workVal'),
+      speed: document.getElementById('speed'),
+      speedVal: document.getElementById('speedVal'),
+      burst: document.getElementById('burst'),
+      reset: document.getElementById('reset'),
+
+      sSubmitted: document.getElementById('sSubmitted'),
+      sQueued: document.getElementById('sQueued'),
+      sRunning: document.getElementById('sRunning'),
+      sDone: document.getElementById('sDone'),
+      sCpu: document.getElementById('sCpu'),
+      sRam: document.getElementById('sRam'),
+
+      queue: document.getElementById('queue'),
+      legend: document.getElementById('legend'),
+      vms: document.getElementById('vms'),
+      snaps: document.getElementById('snaps'),
+      cores: document.getElementById('cores'),
+      ram: document.getElementById('ram'),
+      coresUsed: document.getElementById('coresUsed'),
+      ramUsed: document.getElementById('ramUsed'),
+      results: document.getElementById('results'),
+    };
+
+    // ---------- Init static ----------
+    function initStatic() {
+      // Legend
+      els.legend.innerHTML = GROUPS.map(g =>
+        `<span style="background:${g.color}">${g.id}</span>`).join('');
+      // Cores
+      els.cores.innerHTML = '';
+      for (let i = 0; i < TOTAL_CORES; i++) {
+        const d = document.createElement('div');
+        d.className = 'core';
+        d.dataset.idx = i;
+        d.textContent = 'c' + i;
+        els.cores.appendChild(d);
+      }
+      // RAM
+      els.ram.innerHTML = '';
+      for (let i = 0; i < TOTAL_RAM; i++) {
+        const d = document.createElement('div');
+        d.className = 'cell';
+        d.dataset.idx = i;
+        els.ram.appendChild(d);
+      }
+      // Snapshots
+      els.snaps.innerHTML = '';
+      GROUPS.forEach(g => {
+        const d = document.createElement('div');
+        d.className = 'snap hot';
+        d.dataset.group = g.id;
+        d.innerHTML = `<div class="nm"><span class="dot"></span>${g.id}</div><div class="meta">tmpfs hot</div>`;
+        els.snaps.appendChild(d);
+      });
+    }
+
+    // ---------- Sim ----------
+    function pickGroup() {
+      // weighted: gcc and python are most common
+      const r = Math.random();
+      if (r < 0.30) return GROUPS[0];
+      if (r < 0.55) return GROUPS[1];
+      if (r < 0.75) return GROUPS[2];
+      if (r < 0.88) return GROUPS[3];
+      return GROUPS[4];
+    }
+
+    function submit() {
+      const g = pickGroup();
+      const lang = g.langs[Math.floor(Math.random() * g.langs.length)];
+      state.queue.push({ id: state.nextId++, group: g.id, lang });
+      state.submitted++;
+    }
+
+    function freeIndexes(arr, n) {
+      const out = [];
+      for (let i = 0; i < arr.length && out.length < n; i++) {
+        if (arr[i] === null) out.push(i);
+      }
+      return out.length === n ? out : null;
+    }
+
+    function tryDispatch() {
+      // Per-group concurrency map
+      const perGroup = {};
+      state.vms.forEach(v => { if (v.phase !== 'done') perGroup[v.group] = (perGroup[v.group] || 0) + 1; });
+
+      for (let i = 0; i < state.queue.length; ) {
+        const item = state.queue[i];
+        const g = GROUPS.find(x => x.id === item.group);
+        if ((perGroup[item.group] || 0) >= state.maxPerGroup) { i++; continue; }
+        const coreIdx = freeIndexes(state.cores, g.cores);
+        const ramIdx  = freeIndexes(state.ram, g.ram);
+        if (!coreIdx || !ramIdx) { i++; continue; }
+        // Claim resources
+        coreIdx.forEach(idx => state.cores[idx] = item.id);
+        ramIdx.forEach(idx => state.ram[idx] = item.id);
+
+        const willFail = Math.random() < 0.05; // 5% sim error
+        const runMs = state.workMs * (0.6 + Math.random() * 0.8);
+        const vm = {
+          id: item.id,
+          group: g.id,
+          color: g.color,
+          lang: item.lang,
+          phase: 'restore',
+          phaseStart: state.tick * TICK_MS,
+          phaseDuration: PHASE.restore,
+          runMs,
+          compileMs: g.compile,
+          coreIdx,
+          ramIdx,
+          failed: willFail,
+          progress: 0,
+        };
+        state.vms.push(vm);
+        perGroup[item.group] = (perGroup[item.group] || 0) + 1;
+        state.snapLastUsed[item.group] = state.tick;
+        state.queue.splice(i, 1);
+      }
+    }
+
+    function advanceVms() {
+      const now = state.tick * TICK_MS;
+      for (const vm of state.vms) {
+        if (vm.phase === 'done') continue;
+        const elapsed = now - vm.phaseStart;
+        vm.progress = Math.min(1, elapsed / vm.phaseDuration);
+        if (elapsed >= vm.phaseDuration) {
+          // Transition phase
+          if (vm.phase === 'restore') {
+            vm.phase = 'stage';
+            vm.phaseDuration = PHASE.stage;
+          } else if (vm.phase === 'stage') {
+            if (vm.compileMs > 0) {
+              vm.phase = 'compile';
+              vm.phaseDuration = vm.compileMs;
+            } else {
+              vm.phase = 'run';
+              vm.phaseDuration = vm.runMs;
+            }
+          } else if (vm.phase === 'compile') {
+            vm.phase = 'run';
+            vm.phaseDuration = vm.runMs;
+          } else if (vm.phase === 'run') {
+            vm.phase = 'teardown';
+            vm.phaseDuration = PHASE.teardown;
+          } else if (vm.phase === 'teardown') {
+            vm.phase = 'done';
+            // free resources
+            vm.coreIdx.forEach(idx => state.cores[idx] = null);
+            vm.ramIdx.forEach(idx => state.ram[idx] = null);
+            state.done++;
+            pushResult(vm);
+          }
+          vm.phaseStart = now;
+          vm.progress = 0;
+        }
+      }
+      // Reap done VMs after a tiny visual delay
+      state.vms = state.vms.filter(v => v.phase !== 'done');
+    }
+
+    function pushResult(vm) {
+      const el = document.createElement('div');
+      el.className = 'result' + (vm.failed ? ' err' : '');
+      el.style.background = vm.color;
+      el.textContent = vm.failed ? `#${vm.id} ${vm.lang} ERR` : `#${vm.id} ${vm.lang} OK`;
+      els.results.prepend(el);
+      while (els.results.children.length > 30) els.results.lastChild.remove();
+    }
+
+    // ---------- Render ----------
+    function render() {
+      // Stats
+      els.sSubmitted.textContent = state.submitted;
+      els.sQueued.textContent = state.queue.length;
+      els.sRunning.textContent = state.vms.length;
+      els.sDone.textContent = state.done;
+      const usedC = state.cores.filter(c => c !== null).length;
+      const usedR = state.ram.filter(c => c !== null).length;
+      els.sCpu.textContent = `${usedC} / ${TOTAL_CORES}`;
+      els.sRam.textContent = `${(usedR/8).toFixed(1)} / 16 GB`;
+      els.coresUsed.textContent = usedC;
+      els.ramUsed.textContent = usedR;
+
+      // Queue (cap rendered to last 60)
+      const qSlice = state.queue.slice(-60);
+      els.queue.innerHTML = qSlice.map(it => {
+        const g = GROUPS.find(x => x.id === it.group);
+        return `<div class="qitem" style="background:${g.color}"><span>#${it.id}</span><span>${it.lang}</span></div>`;
+      }).join('');
+
+      // VMs
+      els.vms.innerHTML = state.vms.map(vm => {
+        const pct = Math.round(vm.progress * 100);
+        return `
+          <div class="vm ${vm.failed && vm.phase==='run' ? 'failed':''}">
+            <div class="vh">
+              <span class="name">vm-${vm.id}</span>
+              <span class="lang" style="background:${vm.color}">${vm.group}</span>
+            </div>
+            <div class="phase">${vm.phase.toUpperCase()} · ${vm.lang}</div>
+            <div class="bar"><i style="width:${pct}%"></i></div>
+          </div>`;
+      }).join('') || `<div style="color:var(--muted);font-size:12px;padding:20px;text-align:center;">idle — no VMs running</div>`;
+
+      // Cores
+      Array.from(els.cores.children).forEach((d, i) => {
+        const vmId = state.cores[i];
+        if (vmId !== null) {
+          const vm = state.vms.find(v => v.id === vmId);
+          d.classList.add('busy');
+          d.style.background = vm ? vm.color : 'var(--panel-2)';
+          d.textContent = vm ? '#' + vm.id : '';
+        } else {
+          d.classList.remove('busy');
+          d.style.background = '';
+          d.textContent = 'c' + i;
+        }
+      });
+
+      // RAM
+      Array.from(els.ram.children).forEach((d, i) => {
+        const vmId = state.ram[i];
+        if (vmId !== null) {
+          const vm = state.vms.find(v => v.id === vmId);
+          d.style.background = vm ? vm.color : '';
+        } else {
+          d.style.background = '';
+        }
+      });
+
+      // Snapshot cache — cold if unused for > 50 ticks (5s) at low traffic
+      Array.from(els.snaps.children).forEach(d => {
+        const grp = d.dataset.group;
+        const idle = state.tick - state.snapLastUsed[grp];
+        const hot = idle < 80; // 8s
+        d.classList.toggle('hot', hot);
+        d.classList.toggle('cold', !hot);
+        d.lastChild.textContent = hot ? 'tmpfs hot' : `disk · idle ${(idle*TICK_MS/1000).toFixed(0)}s`;
+      });
+    }
+
+    // ---------- Main loop ----------
+    let arrivalAccumulator = 0;
+    function loop() {
+      state.tick++;
+      // Arrivals
+      arrivalAccumulator += state.rate * (TICK_MS / 1000);
+      while (arrivalAccumulator >= 1) {
+        submit();
+        arrivalAccumulator -= 1;
+      }
+      tryDispatch();
+      advanceVms();
+      render();
+    }
+
+    // ---------- Controls ----------
+    function bindControls() {
+      els.rate.addEventListener('input', e => { state.rate = +e.target.value; els.rateVal.textContent = state.rate; });
+      els.maxvm.addEventListener('input', e => { state.maxPerGroup = +e.target.value; els.maxvmVal.textContent = state.maxPerGroup; });
+      els.work.addEventListener('input', e => { state.workMs = +e.target.value; els.workVal.textContent = state.workMs; });
+      els.speed.addEventListener('input', e => {
+        const mult = +e.target.value / 10;       // slider 1..40 → 0.1x..4x
+        els.speedVal.textContent = mult.toFixed(2).replace(/0$/, '') + 'x';
+        restartLoop(mult);
+      });
+      els.burst.addEventListener('click', () => { for (let i = 0; i < 20; i++) submit(); });
+      els.reset.addEventListener('click', () => {
+        state.queue.length = 0;
+        state.vms.length = 0;
+        state.cores.fill(null);
+        state.ram.fill(null);
+        state.submitted = 0;
+        state.done = 0;
+        els.results.innerHTML = '';
+      });
+    }
+
+    let loopHandle = null;
+    function restartLoop(speedMult) {
+      if (loopHandle) clearInterval(loopHandle);
+      loopHandle = setInterval(loop, TICK_MS / speedMult);
+    }
+
+    initStatic();
+    bindControls();
+    restartLoop(1.0);
+  </script>
+</body>
+</html>

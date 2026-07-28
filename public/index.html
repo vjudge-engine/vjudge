@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VJudge — Live</title>
+  <style>
+    :root {
+      --bg: #fafafa;
+      --panel: #ffffff;
+      --ink: #0a0a0a;
+      --ink-2: #404040;
+      --ink-3: #737373;
+      --ink-4: #a3a3a3;
+      --line: #e5e5e5;
+      --line-2: #f0f0f0;
+      --fill: #171717;
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .page {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 24px 60px;
+    }
+
+    header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 22px;
+      gap: 14px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.2px;
+    }
+    h1 .sub { color: var(--ink-3); font-weight: 400; margin-left: 8px; }
+    .head-right { display:flex; align-items:center; gap:14px; }
+
+    .tok {
+      font-size: 11px; padding: 4px 8px;
+      border: 1px solid var(--line); border-radius: 4px;
+      width: 180px; font-family: ui-monospace, Menlo, monospace;
+      background: var(--panel); color: var(--ink);
+    }
+
+    .status {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--ink-3);
+    }
+    .status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-4); }
+    .status.ok .dot { background: var(--ink); animation: pulse 1.4s ease-in-out infinite; }
+    .status.err .dot { background: var(--ink); }
+    .status.ok, .status.err { color: var(--ink); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
+
+    section { margin-bottom: 26px; }
+    .label {
+      font-size: 10px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--ink-3);
+      margin-bottom: 10px;
+    }
+
+    /* Cumulative totals row */
+    .totals {
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel);
+    }
+    .totals .t {
+      padding: 14px 16px; border-right: 1px solid var(--line);
+    }
+    .totals .t:last-child { border-right: none; }
+    .totals .k { font-size: 10px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--ink-3); margin-bottom: 6px; }
+    .totals .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.5px; }
+    .totals .d {
+      font-size: 11px; color: var(--ink-3); margin-left: 6px; font-variant-numeric: tabular-nums;
+      transition: color 300ms;
+    }
+    .totals .d.up { color: var(--ink); font-weight: 600; }
+
+    /* Window stats */
+    .stats {
+      display: grid; grid-template-columns: repeat(5, 1fr);
+      border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel);
+    }
+    .stat { padding: 12px 14px; border-right: 1px solid var(--line); }
+    .stat:last-child { border-right: none; }
+    .stat .k { font-size: 10px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--ink-3); margin-bottom: 4px; }
+    .stat .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .stat .u { font-size: 10px; color: var(--ink-3); margin-left: 4px; font-weight: 400; }
+
+    .grid-2 {
+      display: grid; grid-template-columns: 1.4fr 1fr; gap: 24px;
+    }
+    .grid-3 {
+      display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px;
+    }
+
+    /* Worker card */
+    .workers { display: grid; gap: 10px; }
+    .worker {
+      border: 1px solid var(--line); border-radius: 6px;
+      padding: 12px 14px; background: var(--panel);
+    }
+    .worker.gone { opacity: 0.4; }
+    .worker .top {
+      display: flex; justify-content: space-between; align-items: baseline;
+      margin-bottom: 10px;
+    }
+    .worker .host {
+      font-weight: 600; font-family: ui-monospace, Menlo, monospace; font-size: 12px;
+    }
+    .worker .vms {
+      font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums;
+    }
+    .worker .vms b {
+      color: var(--ink); font-weight: 600; padding: 1px 6px; border-radius: 3px;
+      background: var(--line-2); transition: background 400ms;
+    }
+    .worker .vms b.pulse { background: var(--ink); color: var(--bg); }
+
+    .meter {
+      display: grid; grid-template-columns: 50px 1fr 70px;
+      align-items: center; gap: 10px; margin: 5px 0; font-size: 11px;
+    }
+    .meter .mk { color: var(--ink-3); text-transform: uppercase; letter-spacing: 1px; font-size: 10px; }
+    .meter .mv { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
+    .bar { height: 5px; background: var(--line-2); border-radius: 2px; overflow: hidden; }
+    .bar > i { display:block; height:100%; background: var(--fill); transition: width 400ms ease; }
+
+    .snaps { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; margin-top: 10px; }
+
+    .vmgroups {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      gap: 4px;
+      margin-top: 8px;
+    }
+    .vg {
+      text-align: center;
+      padding: 4px 2px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      font-size: 10px;
+      letter-spacing: 0.5px;
+      transition: background 300ms, color 300ms, border-color 300ms, transform 200ms;
+    }
+    .vg .nm { color: var(--ink-3); text-transform: uppercase; }
+    .vg .n { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); margin-top: 1px; font-size: 12px; }
+    .vg.active { background: var(--ink); border-color: var(--ink); }
+    .vg.active .nm, .vg.active .n { color: var(--bg); }
+    .vg.bump { transform: scale(1.08); }
+    .snap {
+      border: 1px solid var(--line); border-radius: 4px; padding: 6px 4px; text-align: center;
+      transition: background 300ms, border-color 300ms, color 300ms;
+    }
+    .snap .nm { font-size: 9px; letter-spacing: 1px; text-transform: uppercase; color: var(--ink-3); }
+    .snap .age { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ink); margin-top: 2px; }
+    .snap.hot { background: var(--ink); border-color: var(--ink); }
+    .snap.hot .nm, .snap.hot .age { color: var(--bg); }
+    .snap.cold { opacity: 0.55; }
+    .snap.missing .age { color: var(--ink-4); }
+
+    /* Event feed */
+    .feed {
+      border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+      max-height: 480px; overflow-y: auto;
+    }
+    .ev {
+      display: grid; grid-template-columns: 56px 22px 1fr auto;
+      align-items: center; gap: 10px; padding: 7px 14px;
+      border-bottom: 1px solid var(--line-2);
+      font-size: 12px; animation: fadeIn 260ms ease-out;
+    }
+    .ev:last-child { border-bottom: none; }
+    .ev .t { font-size: 10px; color: var(--ink-4); font-variant-numeric: tabular-nums; }
+    .ev .ic { font-size: 11px; color: var(--ink-3); text-align: center; font-weight: 700; }
+    .ev .msg { color: var(--ink-2); }
+    .ev .msg b { color: var(--ink); font-weight: 600; }
+    .ev.ok .ic { color: var(--ink); }
+    .ev.warn .ic { color: var(--ink); }
+    .ev .badge {
+      font-size: 10px; padding: 2px 6px; border-radius: 3px;
+      background: var(--line-2); color: var(--ink-2); font-variant-numeric: tabular-nums;
+    }
+    .ev .badge.term { background: var(--ink); color: var(--bg); }
+    @keyframes fadeIn { from { opacity:0; transform: translateY(-3px); } to { opacity:1; transform:none; } }
+
+    /* Status rows */
+    .status-rows {
+      border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden;
+    }
+    .srow {
+      display: grid; grid-template-columns: 22px 1fr 1fr 36px;
+      align-items: center; gap: 12px; padding: 7px 14px;
+      border-bottom: 1px solid var(--line-2); font-size: 12px;
+    }
+    .srow:last-child { border-bottom: none; }
+    .srow .id { font-size: 10px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+    .srow .nm { color: var(--ink-2); }
+    .srow .ct { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+    .empty {
+      text-align: center; color: var(--ink-3); padding: 24px 0; font-size: 12px; font-style: italic;
+    }
+
+    /* Queue preview */
+    .qbox {
+      border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+      padding: 8px;
+      display: flex; flex-wrap: wrap; gap: 5px;
+      min-height: 44px;
+    }
+    .qchip {
+      font-size: 11px;
+      padding: 3px 8px;
+      border: 1px solid var(--line);
+      border-radius: 3px;
+      background: var(--bg);
+      color: var(--ink-2);
+      font-variant-numeric: tabular-nums;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .qchip .lg { color: var(--ink-3); font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .qchip .wt { color: var(--ink-4); font-size: 10px; }
+
+    /* Active jobs table */
+    .jobs {
+      border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden;
+    }
+    .job {
+      display: grid;
+      grid-template-columns: 80px 1fr 1fr 70px;
+      align-items: center;
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--line-2);
+      font-size: 12px;
+      animation: fadeIn 200ms ease-out;
+    }
+    .job:last-child { border-bottom: none; }
+    .job .sid { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .job .lg { color: var(--ink-3); font-size: 11px; }
+    .job .wk { color: var(--ink-4); font-size: 10px; font-family: ui-monospace, Menlo, monospace; }
+    .job .el { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 600; }
+    .job.long .el { color: var(--ink); }
+
+    /* Per-VM detail */
+    .vmlist {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+      gap: 4px;
+    }
+    .vmcell {
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-size: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 4px;
+      background: var(--bg);
+    }
+    .vmcell .g {
+      font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--ink-2);
+    }
+    .vmcell .a { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+    .vmcell.young { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+    .vmcell.young .g, .vmcell.young .a { color: var(--bg); }
+
+    footer {
+      margin-top: 32px; padding-top: 14px;
+      border-top: 1px solid var(--line);
+      color: var(--ink-4); font-size: 11px;
+      display: flex; justify-content: space-between;
+    }
+    code { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--ink-2); }
+
+    @media (max-width: 900px) {
+      .totals, .stats { grid-template-columns: repeat(2, 1fr); }
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <h1>VJudge <span class="sub">/live</span></h1>
+      <div class="head-right">
+        <input id="tokenInput" type="password" class="tok" placeholder="X-Auth-Token (optional)">
+        <div id="status" class="status"><span class="dot"></span><span id="statusText">connecting</span></div>
+      </div>
+    </header>
+
+    <!-- Cumulative -->
+    <section>
+      <div class="label">Lifetime totals</div>
+      <div class="totals">
+        <div class="t"><div class="k">Submissions</div><div class="v"><span id="tTotal">—</span><span class="d" id="tTotalD"></span></div></div>
+        <div class="t"><div class="k">Terminal</div><div class="v"><span id="tTerm">—</span><span class="d" id="tTermD"></span></div></div>
+        <div class="t"><div class="k">Accepted</div><div class="v"><span id="tAcc">—</span><span class="d" id="tAccD"></span></div></div>
+        <div class="t"><div class="k">VMs alive now</div><div class="v"><span id="tVms">—</span></div></div>
+      </div>
+    </section>
+
+    <!-- Window -->
+    <section>
+      <div class="label">Recent activity (last <span id="winLabel">5</span>s) · Resque</div>
+      <div class="stats">
+        <div class="stat"><div class="k">Queue</div><div class="v"><span id="vQueue">—</span></div></div>
+        <div class="stat"><div class="k">Arrival</div><div class="v"><span id="vRate">—</span><span class="u">req/s</span></div></div>
+        <div class="stat"><div class="k">Submitted</div><div class="v"><span id="vSubmitted">—</span></div></div>
+        <div class="stat"><div class="k">Completed</div><div class="v"><span id="vDone">—</span></div></div>
+        <div class="stat"><div class="k">Workers</div><div class="v"><span id="vWorkersWorking">—</span><span class="u">/<span id="vWorkersTotal">—</span></span></div></div>
+      </div>
+    </section>
+
+    <section>
+      <div class="label">Queue preview (next <span id="qpLen">0</span> waiting · oldest first)</div>
+      <div id="queuePreview" class="qbox">
+        <div class="empty" style="margin:auto;">Queue empty.</div>
+      </div>
+    </section>
+
+    <section>
+      <div class="label">Active jobs (Resque workers currently processing)</div>
+      <div id="jobs" class="jobs">
+        <div class="empty" id="jobsEmpty">No workers active right now.</div>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <section>
+        <div class="label">Workers</div>
+        <div id="workers" class="workers">
+          <div class="empty" id="workersEmpty">No worker heartbeats yet.</div>
+        </div>
+      </section>
+
+      <section>
+        <div class="label">Event feed</div>
+        <div id="feed" class="feed">
+          <div class="empty" id="feedEmpty">Waiting for events…</div>
+        </div>
+      </section>
+    </div>
+
+    <section>
+      <div class="label">Submissions by status (last <span id="winLabel2">5</span>s)</div>
+      <div id="statusRows" class="status-rows">
+        <div class="empty">No submissions in window.</div>
+      </div>
+    </section>
+
+    <footer>
+      <span>Polling <code>/live</code> every 1s</span>
+      <span id="lastUpdate">—</span>
+    </footer>
+  </div>
+
+  <script>
+    const STATUS_NAMES = {
+      1: 'In Queue', 2: 'Processing', 3: 'Accepted', 4: 'Wrong Answer',
+      5: 'Time Limit Exceeded', 6: 'Compilation Error',
+      7: 'RE (SIGSEGV)', 8: 'RE (SIGXFSZ)', 9: 'RE (SIGFPE)',
+      10: 'RE (SIGABRT)', 11: 'RE (NZEC)', 12: 'RE (Other)',
+      13: 'Internal Error', 14: 'Exec Format Error'
+    };
+    const GROUPS = ['gcc', 'beam', 'scripting', 'python', 'node', 'jvm', 'all'];
+    const GROUPS_VM = [...GROUPS, 'unknown'];   // VM chips also show un-tagged VMs
+    const FEED_MAX = 80;
+
+    const el = id => document.getElementById(id);
+    const statusEl = el('status');
+    const statusText = el('statusText');
+    const tokenInput = el('tokenInput');
+    tokenInput.value = localStorage.getItem('vjudge_token') || '';
+    tokenInput.addEventListener('input', () => localStorage.setItem('vjudge_token', tokenInput.value.trim()));
+
+    // ---- Track previous snapshot for diffing ----
+    const prev = {
+      vmsByHost: {},
+      totals: { total_submissions: null, total_terminal: null, total_accepted: null },
+      seenDoneIds: new Set(),
+      firstPoll: true,
+    };
+
+    const workerEls = {};   // host -> { card, refs }
+    const feedEl = el('feed');
+    const workersEl = el('workers');
+
+    function fmtNum(n) {
+      if (n == null || Number.isNaN(n)) return '—';
+      return Number(n).toLocaleString();
+    }
+    function fmtPct(n) { return n == null ? '—' : Math.round(n) + '%'; }
+    function fmtAge(s) {
+      if (s == null) return '—';
+      if (s < 60) return s + 's';
+      if (s < 3600) return Math.floor(s/60) + 'm';
+      return Math.floor(s/3600) + 'h';
+    }
+    function hh() {
+      const d = new Date();
+      return String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0') + ':' + String(d.getSeconds()).padStart(2,'0');
+    }
+    function setStatus(kind, text) {
+      statusEl.classList.remove('ok','err');
+      if (kind) statusEl.classList.add(kind);
+      statusText.textContent = text;
+    }
+
+    // ---- Event feed ----
+    function pushEvent(kind, icon, msgHtml, badge) {
+      const empty = el('feedEmpty'); if (empty) empty.remove();
+      const div = document.createElement('div');
+      div.className = 'ev ' + (kind || '');
+      div.innerHTML = `
+        <span class="t">${hh()}</span>
+        <span class="ic">${icon}</span>
+        <span class="msg">${msgHtml}</span>
+        <span class="badge ${badge && badge.term ? 'term' : ''}">${badge && badge.text || ''}</span>
+      `;
+      feedEl.prepend(div);
+      while (feedEl.children.length > FEED_MAX) feedEl.lastChild.remove();
+    }
+
+    // ---- Cumulative totals with delta badges ----
+    function bumpTotal(idVal, idDelta, key, val) {
+      el(idVal).textContent = fmtNum(val);
+      if (prev.totals[key] != null && val != null) {
+        const delta = val - prev.totals[key];
+        const d = el(idDelta);
+        if (delta > 0) {
+          d.textContent = '+' + delta;
+          d.classList.add('up');
+          setTimeout(() => d.classList.remove('up'), 800);
+        } else if (delta === 0) {
+          d.textContent = '';
+        }
+      }
+      prev.totals[key] = val;
+    }
+
+    function renderTotals(d) {
+      bumpTotal('tTotal', 'tTotalD', 'total_submissions', d.total_submissions);
+      bumpTotal('tTerm',  'tTermD',  'total_terminal',    d.total_terminal);
+      bumpTotal('tAcc',   'tAccD',   'total_accepted',    d.total_accepted);
+      const totalVms = (d.workers || []).reduce((s, w) => s + (w.vms || 0), 0);
+      el('tVms').textContent = fmtNum(totalVms);
+    }
+
+    function renderWindow(d) {
+      el('winLabel').textContent = d.window_s ?? 5;
+      el('winLabel2').textContent = d.window_s ?? 5;
+      el('vQueue').textContent = fmtNum(d.queue);
+      el('vRate').textContent = (d.arrival_rate ?? 0).toFixed(2);
+      el('vSubmitted').textContent = fmtNum(d.submitted_recent);
+      el('vDone').textContent = fmtNum(d.done_recent);
+      const r = d.resque || {};
+      el('vWorkersTotal').textContent = fmtNum(r.total);
+      el('vWorkersWorking').textContent = fmtNum(r.working);
+    }
+
+    // ---- Workers (in-place updates) ----
+    function ensureWorkerCard(host) {
+      if (workerEls[host]) return workerEls[host];
+      const empty = el('workersEmpty'); if (empty) empty.remove();
+      const card = document.createElement('div');
+      card.className = 'worker';
+      card.innerHTML = `
+        <div class="top">
+          <span class="host"></span>
+          <span class="vms">VMs <b>0</b> · <span class="bk">—</span></span>
+        </div>
+        <div class="meter">
+          <span class="mk">CPU</span>
+          <div class="bar"><i class="cpuBar" style="width:0%"></i></div>
+          <span class="mv"><span class="cpuPct">—</span> <span style="color:var(--ink-3)">· <span class="cpuC">0</span>c</span></span>
+        </div>
+        <div class="meter">
+          <span class="mk">RAM</span>
+          <div class="bar"><i class="ramBar" style="width:0%"></i></div>
+          <span class="mv"><span class="ramPct">—</span> <span style="color:var(--ink-3)">· <span class="ramG">—</span>G</span></span>
+        </div>
+        <div class="vmgroups" title="Live VMs per language group"></div>
+        <div class="vmlist"></div>
+        <div class="snaps"></div>
+      `;
+      const vgEl = card.querySelector('.vmgroups');
+      GROUPS_VM.forEach(g => {
+        const v = document.createElement('div');
+        v.className = 'vg';
+        v.dataset.g = g;
+        v.innerHTML = `<div class="nm">${g === 'unknown' ? '?' : g}</div><div class="n">0</div>`;
+        if (g === 'unknown') v.title = 'VMs whose group could not be determined (predate the marker file; restart worker to roll over)';
+        vgEl.appendChild(v);
+      });
+      const snapsEl = card.querySelector('.snaps');
+      GROUPS.forEach(g => {
+        const s = document.createElement('div');
+        s.className = 'snap missing';
+        s.dataset.g = g;
+        s.innerHTML = `<div class="nm">${g}</div><div class="age">n/a</div>`;
+        snapsEl.appendChild(s);
+      });
+      workersEl.appendChild(card);
+      workerEls[host] = {
+        card,
+        host: card.querySelector('.host'),
+        vms: card.querySelector('.vms b'),
+        bk: card.querySelector('.bk'),
+        cpuBar: card.querySelector('.cpuBar'),
+        cpuPct: card.querySelector('.cpuPct'),
+        cpuC: card.querySelector('.cpuC'),
+        ramBar: card.querySelector('.ramBar'),
+        ramPct: card.querySelector('.ramPct'),
+        ramG: card.querySelector('.ramG'),
+        groups: Array.from(card.querySelectorAll('.vg')),
+        snaps: Array.from(card.querySelectorAll('.snap')),
+        vmlist: card.querySelector('.vmlist'),
+        prevByGroup: {},
+      };
+      return workerEls[host];
+    }
+
+    function updateWorker(w) {
+      const refs = ensureWorkerCard(w.host);
+      refs.card.classList.remove('gone');
+      refs.host.textContent = w.host || '?';
+      const vmCount = w.vms ?? 0;
+      const prevCount = prev.vmsByHost[w.host] ?? null;
+      refs.vms.textContent = vmCount;
+      if (prevCount != null && vmCount !== prevCount) {
+        refs.vms.classList.add('pulse');
+        setTimeout(() => refs.vms.classList.remove('pulse'), 600);
+      }
+      refs.bk.textContent = w.backend || '—';
+
+      const cpu = w.cpu || { percent: 0, cores: 0 };
+      refs.cpuBar.style.width = Math.min(100, cpu.percent || 0) + '%';
+      refs.cpuPct.textContent = fmtPct(cpu.percent);
+      refs.cpuC.textContent = cpu.cores || 0;
+
+      const ram = w.ram || { percent: 0, total_kb: 0 };
+      refs.ramBar.style.width = Math.min(100, ram.percent || 0) + '%';
+      refs.ramPct.textContent = fmtPct(ram.percent);
+      refs.ramG.textContent = ram.total_kb ? (ram.total_kb / 1024 / 1024).toFixed(1) : '—';
+
+      if (w.vms_diag) {
+        const d = w.vms_diag;
+        refs.vms.title = `marker: ${d.from_marker} · /proc: ${d.from_proc} · unknown: ${(d.unknown_dirs || []).length}${d.unknown_dirs && d.unknown_dirs.length ? '\n— ' + d.unknown_dirs.join('\n— ') : ''}`;
+      }
+
+      const snaps = w.snaps || {};
+      const lastRestore = w.snap_last_restore || {};
+      refs.snaps.forEach(s => {
+        const g = s.dataset.g;
+        const age = snaps[g];
+        const lr = lastRestore[g];
+        s.classList.remove('hot','cold','missing');
+        const ageEl = s.querySelector('.age');
+        if (age == null) { s.classList.add('missing'); ageEl.textContent = 'n/a'; }
+        else if (lr != null && lr < 5) { s.classList.add('hot'); ageEl.textContent = '↻ ' + fmtAge(Math.floor(lr)); }
+        else if (age < 30) { s.classList.add('hot'); ageEl.textContent = fmtAge(age); }
+        else { s.classList.add('cold'); ageEl.textContent = fmtAge(age); }
+      });
+
+      // Per-VM list (age + group) — fresh DOM each tick is fine; bounded count
+      const detail = w.vms_detail || [];
+      if (detail.length === 0) {
+        refs.vmlist.innerHTML = '';
+      } else {
+        refs.vmlist.innerHTML = detail.map(v => {
+          const fresh = (v.age_s != null && v.age_s < 3) ? 'young' : '';
+          const ageTxt = v.age_s == null ? '?' : (v.age_s < 1 ? '<1s' : Math.floor(v.age_s) + 's');
+          return `<div class="vmcell ${fresh}" title="${v.name}"><span class="g">${v.group}</span><span class="a">${ageTxt}</span></div>`;
+        }).join('');
+      }
+
+      // Per-language-group VM badges + lifecycle events
+      const byGroup = w.vms_by_group || {};
+      const prevByGroup = refs.prevByGroup || {};
+      refs.groups.forEach(vg => {
+        const g = vg.dataset.g;
+        const n = byGroup[g] || 0;
+        vg.querySelector('.n').textContent = n;
+        vg.classList.toggle('active', n > 0);
+        const prevN = prevByGroup[g] ?? null;
+        if (prevN != null && n !== prevN) {
+          vg.classList.add('bump');
+          setTimeout(() => vg.classList.remove('bump'), 220);
+          if (!prev.firstPoll) {
+            if (n > prevN) pushEvent('ok', '▲', `<b>${n - prevN}</b> <b>${g}</b> VM started on <b>${w.host}</b>`, { text: g });
+            else pushEvent('warn', '▼', `<b>${prevN - n}</b> <b>${g}</b> VM ended on <b>${w.host}</b>`, { text: g });
+          }
+        }
+      });
+      refs.prevByGroup = { ...byGroup };
+
+      return vmCount;
+    }
+
+    function renderWorkers(workers) {
+      const seen = new Set();
+      const newVmsByHost = {};
+      (workers || []).forEach(w => {
+        seen.add(w.host);
+        const n = updateWorker(w);
+        newVmsByHost[w.host] = n;
+      });
+      Object.entries(workerEls).forEach(([host, refs]) => {
+        if (!seen.has(host)) refs.card.classList.add('gone');
+      });
+
+      prev.vmsByHost = newVmsByHost;
+    }
+
+    function renderRecentDone(recent) {
+      (recent || []).forEach(r => {
+        if (prev.seenDoneIds.has(r.id)) return;
+        prev.seenDoneIds.add(r.id);
+        if (prev.firstPoll) return; // skip backfill on first poll
+        const name = STATUS_NAMES[r.status_id] || ('Status ' + r.status_id);
+        const ok = r.status_id === 3;
+        const ms = r.time ? (r.time * 1000).toFixed(0) + 'ms' : '';
+        pushEvent(ok ? 'ok' : 'warn', '●',
+          `Submission <b>#${r.id}</b> → <b>${name}</b> ${ms}`,
+          { text: 's' + r.status_id, term: true });
+      });
+      // Bound the set
+      if (prev.seenDoneIds.size > 200) {
+        prev.seenDoneIds = new Set(Array.from(prev.seenDoneIds).slice(-100));
+      }
+    }
+
+    function renderQueuePreview(items) {
+      const box = el('queuePreview');
+      el('qpLen').textContent = (items || []).length;
+      if (!items || items.length === 0) {
+        box.innerHTML = '<div class="empty" style="margin:auto;">Queue empty.</div>';
+        return;
+      }
+      box.innerHTML = items.map(it => {
+        const sid = (typeof it.submission_id === 'number' || typeof it.submission_id === 'string') ? it.submission_id : '?';
+        const lg = it.language_name || (it.language_id != null ? 'lang ' + it.language_id : 'lang ?');
+        const wt = it.waiting_s != null ? Math.floor(it.waiting_s) + 's' : '';
+        return `<span class="qchip"><b>#${sid}</b><span class="lg">${lg}</span><span class="wt">${wt}</span></span>`;
+      }).join('');
+    }
+
+    function renderJobs(jobs) {
+      const box = el('jobs');
+      if (!jobs || jobs.length === 0) {
+        box.innerHTML = '<div class="empty">No workers active right now.</div>';
+        return;
+      }
+      box.innerHTML = jobs.map(j => {
+        const el_s = j.elapsed_s ?? 0;
+        const long = el_s > 5 ? 'long' : '';
+        const sid = (typeof j.submission_id === 'number' || typeof j.submission_id === 'string') ? j.submission_id : '—';
+        const lg = j.language_name || (j.language_id != null ? 'lang ' + j.language_id : 'lang ?');
+        return `<div class="job ${long}">
+          <span class="sid">#${sid}</span>
+          <span class="lg">${lg}</span>
+          <span class="wk">${j.worker || ''}</span>
+          <span class="el">${el_s.toFixed(1)}s</span>
+        </div>`;
+      }).join('');
+    }
+
+    function renderStatusRows(byStatus) {
+      const container = el('statusRows');
+      const entries = Object.entries(byStatus || {})
+        .map(([k, v]) => [+k, v])
+        .sort((a, b) => a[0] - b[0]);
+      if (entries.length === 0) {
+        container.innerHTML = '<div class="empty">No submissions in window.</div>';
+        return;
+      }
+      const max = Math.max(...entries.map(([, v]) => v));
+      container.innerHTML = entries.map(([id, count]) => {
+        const pct = max > 0 ? (count / max * 100) : 0;
+        const name = STATUS_NAMES[id] || ('Status ' + id);
+        return `<div class="srow">
+          <span class="id">${id}</span>
+          <span class="nm">${name}</span>
+          <div class="bar"><i style="width:${pct}%"></i></div>
+          <span class="ct">${count}</span>
+        </div>`;
+      }).join('');
+    }
+
+    async function poll() {
+      try {
+        const headers = { 'Accept': 'application/json' };
+        const tok = tokenInput.value.trim();
+        if (tok) headers['X-Auth-Token'] = tok;
+        const r = await fetch('/live', { headers, cache: 'no-store' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const d = await r.json();
+
+        renderTotals(d);
+        renderWindow(d);
+        renderQueuePreview(d.queue_preview);
+        renderJobs(d.active_jobs);
+        renderWorkers(d.workers);
+        renderRecentDone(d.recent_done);
+        renderStatusRows(d.by_status);
+
+        if (d.errors && d.errors.length) setStatus('err', 'partial · ' + d.errors[0]);
+        else setStatus('ok', 'live');
+        el('lastUpdate').textContent = new Date().toLocaleTimeString();
+        prev.firstPoll = false;
+      } catch (e) {
+        setStatus('err', e.message);
+      }
+    }
+
+    poll();
+    setInterval(poll, 1000);
+  </script>
+</body>
+</html>

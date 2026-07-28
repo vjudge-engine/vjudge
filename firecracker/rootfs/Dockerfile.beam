@@ -1,0 +1,22 @@
+# Beam rootfs — Erlang and Elixir runtimes.
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    coreutils \
+    ca-certificates \
+    curl \
+    unzip \
+    elixir \
+    erlang \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    mkdir -p /usr/local/elixir-1.9.4/bin; \
+    ln -sf /usr/bin/elixir /usr/local/elixir-1.9.4/bin/elixir; \
+    mkdir -p /usr/local/erlang-22.2/bin; \
+    ln -sf /usr/bin/escript /usr/local/erlang-22.2/bin/escript
+
+RUN mkdir -p /sandbox/box /sandbox/tmp /sandbox/meta

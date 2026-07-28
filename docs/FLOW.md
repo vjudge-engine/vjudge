@@ -1,5 +1,7 @@
 # Execution Flow: API to Firecracker MicroVM
 
+For a visual walkthrough, open [docs/firecracker-flow-animated.html](./firecracker-flow-animated.html) in a browser.
+
 This document outlines the step-by-step lifecycle of a code submission, from the initial API request to its secure execution inside a Firecracker MicroVM using the **snapshot/restore** architecture.
 
 ## System Architecture Diagram
@@ -14,14 +16,14 @@ sequenceDiagram
     participant Runner as Firecracker Runner (Ruby)
     participant FC as Firecracker Process
     participant VM as MicroVM (Guest OS)
-    participant Agent as Python Guest Agent
+    participant Agent as Go Guest Agent
 
     Note over Worker,Agent: ONE TIME — Warmup (per language group at startup)
     rect rgb(255, 245, 200)
         Worker->>Runner: create_snapshot("gcc")
         Runner->>FC: Spawn firecracker (cold boot)
         FC->>VM: Boot kernel + mount rootfs
-        VM->>Agent: /init → vjudge-agent.py (PID 1)
+        VM->>Agent: /init → /usr/local/bin/vjudge-agent (PID 1)
         Runner->>Agent: ping (via vsock CID=3:5000)
         Agent-->>Runner: {"status": "ok"}
         Runner->>FC: PATCH /vm {state: "Paused"}
@@ -93,7 +95,7 @@ Instead of cold-booting a fresh MicroVM for every submission (~8 seconds), VJudg
 ┌─ WARMUP (once per language group) ─────────────────────────────────────┐
 │                                                                         │
 │  Cold-boot VM → wait for agent → PAUSE VM → snapshot to disk → stop   │
-│  Groups: gcc | python | node | jvm | all              (~8s each)       │
+│  Groups: gcc | beam | scripting | python | node | jvm | all (~8s each) │
 │                                                                         │
 │  Saved to /tmp/firecracker-snapshots/{group}/                          │
 │  ├── state.snap      (VM state: CPU registers, device state)            │
@@ -155,11 +157,13 @@ The runner maps `language_id` to a rootfs group via `LANGUAGE_ROOTFS_MAP`:
 
 | Group | Language IDs | Rootfs Image |
 |-------|-------------|--------------|
-| `gcc` | 45, 48–50, 52–54 | `rootfs-gcc.ext4` (~1GB) |
+| `gcc` | 45, 48–50, 52–54, 59 | `rootfs-gcc.ext4` (~1GB) |
+| `beam` | 57, 58 | `rootfs-beam.ext4` (~1GB) |
+| `scripting` | 46, 64, 68, 72, 82, 85 | `rootfs-scripting.ext4` (~768MB) |
 | `python` | 70, 71 | `rootfs-python.ext4` (~768MB) |
 | `node` | 63, 74 | `rootfs-node.ext4` (~768MB) |
 | `jvm` | 62 | `rootfs-jvm.ext4` (~1.5GB) |
-| `all` | everything else | `rootfs-all.ext4` (~4GB) |
+| `all` | fallback/native runtimes not otherwise mapped | `rootfs-all.ext4` (~1.5GB) |
 
 ### 4. VM Provisioning (Snapshot Restore)
 
